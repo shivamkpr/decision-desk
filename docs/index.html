@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Turn feedback into a product decision. Compare priorities, inspect classifier mistakes and save a brief. A fictional pottery studio, or start with your own ideas.">
+  <meta name="theme-color" content="#f6f5f0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+  <title>Decision Desk | Product prioritization</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="sample.js"></script>
+  <script defer src="engine.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to workspace</a>
+  <header>
+    <div class="wrap top">
+      <a class="brand" href="#backlog"><img src="mark.svg" width="34" height="34" alt="">Decision Desk</a>
+      <nav aria-label="Workspace">
+        <a href="#backlog">Backlog</a>
+        <a href="#inbox">Inbox <span id="pending"></span></a>
+        <a href="#evaluation">Model lab</a>
+        <a href="#decisions">Decisions</a>
+      </nav>
+      <button class="quiet" id="workspace" type="button" data-action="workspace"></button>
+    </div>
+  </header>
+  <main class="wrap" id="main" tabindex="-1">
+    <noscript>This local app needs JavaScript to score evidence and run the model.</noscript>
+  </main>
+  <footer class="wrap">
+    <span id="storage"></span>
+    <div><button type="button" data-action="about" class="link">How it works</button>
+    <a href="https://github.com/shivamkpr/decision-desk" rel="noreferrer">Source code ↗</a></div>
+  </footer>
+  <dialog aria-labelledby="dialog-title"></dialog>
+  <div role="status" aria-live="polite" id="toast"></div>
+</body>
+</html>
