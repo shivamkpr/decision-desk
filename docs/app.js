@@ -10,8 +10,6 @@ const esc = value => String(value).replace(/[&<>"']/g, char => ({
 const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 const pct = value => value === null ? '—' : Math.round(value * 100) + '%';
 const score = Desk.scoreLabel;
-const key = 'decision-desk:v1';
-const sources = ['Interview', 'Survey', 'Support', 'Other'];
 
 function initial() {
   return {
@@ -21,15 +19,32 @@ function initial() {
   };
 }
 
-let temporary = false;
-let app = initial();
+let store;
+let app;
+let writing = 0;
+let savingDialog = false;
+let dialogBoard;
+let storageLabel;
+const storageStatus = $('#storage');
 try {
-  const saved = JSON.parse(localStorage.getItem(key));
-  if (saved) app = saved;
-  localStorage.setItem(key, JSON.stringify(app));
+  store = deskStore(initial, localStorage, navigator.locks);
+  app = store.read();
+  // Some browsers allow reads but provide zero writable quota. Never probe with the desk itself.
+  const probe = store.key + ':probe';
+  if (localStorage.getItem(probe) === null) {
+    localStorage.setItem(probe, '1');
+    localStorage.removeItem(probe);
+  }
+  storageLabel = navigator.locks ? 'Browser storage · No uploads' : 'Browser storage · Edit in one tab at a time';
 } catch {
-  temporary = true;
+  const seed = app || initial();
+  store = deskStore(() => seed);
+  app = store.read();
+  storageLabel = 'Storage unavailable · In memory only · Changes lost on reload';
+  storageStatus.classList.add('warning');
+  main.before(storageStatus);
 }
+storageStatus.textContent = storageLabel;
 
 let selected;
 let filter = 'open';
@@ -39,18 +54,99 @@ let toastTimer;
 const board = () => app[app.active];
 const inbox = () => board().notes.filter(note => !note.idea && !note.parked);
 const ideaName = (id, project = board()) => project.ideas.find(idea => idea.id === id)?.title || 'No fit';
-const byId = id => board().notes.find(note => note.id === Number(id));
 
-function save() {
-  if (!temporary) {
-    try {
-      localStorage.setItem(key, JSON.stringify(app));
-    } catch {
-      temporary = true;
-      flash('Storage unavailable. Changes will last only until you reload.');
+function sync() {
+  if (writing || modal.open) return;
+  try {
+    const latest = store.read();
+    // A remote update must not change which desk or ranking this tab is looking at.
+    const updated = { ...latest, active: app.active, mode: app.mode };
+    const previous = board();
+    const cutoffChanged = updated.cutoff !== app.cutoff;
+    const changed = JSON.stringify(previous) !== JSON.stringify(updated[app.active]);
+    app = updated;
+    if (changed || (cutoffChanged && view === 'inbox')) {
+      const drafts = [...main.querySelectorAll('select[data-edited]')];
+      render();
+      for (const draft of drafts) {
+        const id = Number(draft.form.dataset.id);
+        const note = desk => desk.notes.find(item => item.id === id);
+        const target = main.querySelector(`form[data-id="${id}"] select`);
+        if (!target || JSON.stringify(note(previous)) !== JSON.stringify(note(board()))) continue;
+        if ([...target.options].some(option => option.value === draft.value)) {
+          target.value = draft.value;
+          target.dataset.edited = 'true';
+        }
+      }
+    } else if (cutoffChanged && view === 'evaluation') {
+      $('#cutoff').value = Math.round(app.cutoff * 100);
+      evaluateLab();
     }
+  } catch {
+    storageStatus.textContent = 'Could not refresh saved data. Keep this tab open and make a backup.';
   }
-  $('#storage').textContent = temporary ? 'In memory only · Changes lost on reload' : 'Saved in this browser · No uploads';
+}
+
+window.addEventListener('storage', event => {
+  if (event.key === store.key || event.key === null) sync();
+});
+window.addEventListener('pageshow', sync);
+modal.addEventListener('close', () => {
+  if (!modal.open) dialogBoard = undefined;
+  sync();
+});
+modal.addEventListener('cancel', event => {
+  if (savingDialog) event.preventDefault();
+});
+
+function reportError(message) {
+  if (!modal.open) {
+    flash(message);
+    return;
+  }
+  let error = modal.querySelector('[role=alert]');
+  if (!error) {
+    error = document.createElement('p');
+    error.setAttribute('role', 'alert');
+    modal.append(error);
+  }
+  error.textContent = message;
+  error.scrollIntoView({ block: 'nearest' });
+}
+
+async function save(change, preference) {
+  const dialog = modal.open && modal.firstElementChild;
+  if (dialog && savingDialog) return false;
+  if (dialog) savingDialog = modal.inert = true;
+  writing++;
+  const { active } = app;
+  const previous = dialog ? dialogBoard : board();
+  try {
+    const latest = await store.write(state => change(state[active], previous, state));
+    // Back/Forward can dismiss a dialog while its save waits for another tab.
+    if (dialog && (!modal.open || !dialog.isConnected)) return false;
+    // Background saves are applied by sync, after any newer draft has closed.
+    if (preference === 'active') app = { ...latest, mode: app.mode };
+    else if (preference === 'mode') app.mode = latest.mode;
+    else if (dialog) app[active] = latest[active];
+    storageStatus.textContent = storageLabel;
+    return true;
+  } catch (error) {
+    const message = error instanceof DeskError ? error.message :
+      'Save failed. Check browser storage and try again. Your previous data is unchanged.';
+    if (!(error instanceof DeskError)) storageStatus.textContent = 'Last save failed · Back up your desk before reloading';
+    if (!modal.open || (dialog && dialog.isConnected)) reportError(message);
+    else flash(message);
+    return false;
+  } finally {
+    if (dialog) savingDialog = modal.inert = false;
+    writing--;
+    sync();
+  }
+}
+
+function preference(key, value) {
+  return save((project, previous, state) => { state[key] = value; }, key);
 }
 
 function flash(message) {
@@ -60,15 +156,17 @@ function flash(message) {
 }
 
 function show(title, content) {
+  if (!modal.open) dialogBoard = board();
   modal.innerHTML = `<div class="row">
     <h2 id="dialog-title">${title}</h2><button type="button" class="close" data-action="close" aria-label="Close">×</button>
     </div>${content}`;
-  modal.showModal();
-  modal.querySelector('input:not([type=hidden]), textarea, select')?.focus();
+  if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+  (modal.querySelector('input:not([type=hidden]), textarea, select') || modal.querySelector('.close')).focus();
 }
 
 function intro(title, details, actions = '') {
-  const context = view === 'evaluation' ? 'Kiln Club / Fixed fictional benchmark'
+  const context = view === 'evaluation' ? 'Kiln Club / Fictional tuning set'
     : app.active === 'sample' ? 'Kiln Club / Fictional studio' : 'My desk / Local workspace';
   return `<div class="intro row"><div>
     <div class="eyebrow">${context}</div><h1>${title}</h1><p>${details}</p></div>
@@ -135,18 +233,19 @@ function choice(id, name, current) {
 }
 
 function reviewCard(note, predict) {
-  const match = predict(note.text);
-  const suggested = Desk.suggest(match, app.cutoff);
   const previous = note.parked ? 'park' : note.idea;
+  const match = previous ? null : predict(note.text);
+  const suggested = match && Desk.suggest(match, app.cutoff);
   const status = note.idea ? `Linked to ${esc(ideaName(note.idea))}` : note.parked ? 'Set aside' :
     suggested ? `Suggested: <b>${esc(ideaName(suggested))}</b>` : 'No suggestion · Review manually';
   const explain = previous ? '' : match.note ?
-    `<details><summary>Why? ${pct(match.score)} similarity</summary>
+    `<details><summary>Why? ${esc(Desk.similarity(match.score))} similarity</summary>
       <p>Closest: ${esc(ideaName(match.note.idea))}. Shared words: ${esc(match.shared.join(', '))}.
       ${suggested ? '' : 'Below the cutoff.'}</p>${quote(match.note)}</details>` :
     '<p class="caption">No words in common with a linked note.</p>';
   return `<article class="review">
-    <div>${quote(note)}<div class="status">${status}</div>${explain}</div>
+    <div>${quote(note)}<div class="row"><div class="status">${status}</div>
+      <button class="link" data-action="note" data-id="${note.id}" aria-label="Edit note ${note.id}">Edit note</button></div>${explain}</div>
     <form data-form="link" data-id="${note.id}">
       <label>Route note ${note.id}
         <select name="target" required>
@@ -169,7 +268,7 @@ function review() {
   const rows = groups.find(group => group[0] === filter)[2];
   const predict = Desk.train(board().notes);
   return intro('Feedback inbox', 'Only confirmed links count toward priority. The classifier learns from those links.',
-    addIdea + addNote) +
+    addIdea + '<button class="secondary" data-action="import">Import notes</button>' + addNote) +
     `<section class="paper">
       <div class="row tools">
         <div class="toggle" role="group" aria-label="Show notes">${groups.map(([id, text, list]) =>
@@ -186,7 +285,7 @@ const benchmark = Desk.train(demo.notes);
 
 function laboratory() {
   return intro('When should the model stay quiet?',
-    'A nearest-neighbor classifier trained on 22 fictional notes. These 18 labeled examples never enter training.') +
+    'Compare cutoffs on 18 tuning examples. The classifier trains on 22 different notes. This is not a blind test.') +
     `<section class="paper lab">
       <div class="cutoff">
         <div class="row"><label for="cutoff">Minimum similarity</label><output for="cutoff" id="cutoff-label"></output></div>
@@ -207,10 +306,10 @@ function laboratory() {
     </section>`;
 }
 
-function evaluateLab() {
-  const result = Desk.evaluate(benchmark, cases, app.cutoff);
+function evaluateLab(cutoff = app.cutoff) {
+  const result = Desk.evaluate(benchmark, cases, cutoff);
   const { rows, offered, correct, wrong, held, precision, coverage } = result;
-  $('#cutoff-label').textContent = pct(app.cutoff);
+  $('#cutoff-label').textContent = pct(cutoff);
   $('#metrics').innerHTML = `<div><h3>Precision</h3><b>${pct(precision)}</b>
     <small>${offered ? `${correct} of ${offered} suggestions right` : 'No suggestions'}</small></div>
     <div><h3>Coverage</h3><b>${pct(coverage)}</b>
@@ -221,7 +320,7 @@ function evaluateLab() {
   $('#cases').innerHTML = visible.map(({ match, text, outcome, idea, expected }) =>
     `<details class="case">
       <summary><span class="tag ${outcome}">${outcome}</span>
-        <span>${esc(text)}</span><small>${pct(match.score)} match</small></summary>
+        <span>${esc(text)}</span><small>${esc(Desk.similarity(match.score))} match</small></summary>
       <div><p><b>Expected:</b> ${esc(ideaName(expected, demo))} · <b>Suggested:</b> ${idea ? esc(ideaName(idea, demo)) : 'None'}</p>
       ${match.note ? `<p>Nearest example: ${esc(ideaName(match.note.idea, demo))} · Shared words: ${esc(match.shared.join(', '))}</p>${quote(match.note)}` :
         '<p>No shared words after common words were removed.</p>'}</div>
@@ -232,7 +331,8 @@ function decisions() {
   return intro('Decision log', 'Each entry keeps the evidence, estimates and next measure from the moment you made the call.') +
     (board().decisions.map((item, i) => `<article class="paper logged">
       <div class="row"><span class="eyebrow">${item.date.slice(0, 10)} UTC / ${esc(item.call)}</span>
-        <button class="link" data-action="download" data-id="${i}">Download brief ↓</button></div>
+        <div class="actions"><button class="link danger" data-action="remove-decision" data-id="${i}">Delete</button>
+        <button class="link" data-action="download" data-id="${i}">Download brief ↓</button></div></div>
       <h2>${esc(item.title)}</h2><p>${esc(item.reason)}</p>
       <p><b>Measure next:</b> ${esc(item.measure)}</p>
       <p class="caption">Rank ${item.rank} · ${Desk.formula(item)} = ${score(item.score)}</p>
@@ -259,9 +359,15 @@ function render() {
 function workspaceDialog() {
   const sample = app.active === 'sample';
   show('Choose a workspace', `<p>Kiln Club is a fictional example. My desk starts empty. Your notes and decisions stay separate in this browser.</p>
-    <p>Do not enter sensitive material. Local storage is not encrypted by this app. The model lab always uses the fixed example.</p>
-    <div class="actions"><button data-action="switch" class="primary">${sample ? 'Open my desk' : 'Open Kiln Club'}</button>
-    <button data-action="reset" class="secondary">${sample ? 'Reset sample' : 'Clear my desk'}</button></div>`);
+    <button data-action="switch" class="primary">${sample ? 'Open my desk' : 'Open Kiln Club'}</button>
+    <section class="manage">
+      <h3>Manage ${esc(board().name)}</h3>
+      <p id="inventory" role="status">${inventory(board())}</p>
+      <div class="actions"><button data-action="backup" class="secondary">Download backup</button>
+        <button data-action="restore" class="secondary">Restore backup</button></div>
+      <p class="note">Use anonymous IDs and nonsensitive notes. Browser data and JSON backups are not encrypted by this app. A backup includes this desk's notes and decision quotes.</p>
+      <button data-action="reset" class="link danger">${sample ? 'Reset sample' : 'Clear my desk'}</button>
+    </section>`);
 }
 
 function ideaDialog(id) {
@@ -272,23 +378,27 @@ function ideaDialog(id) {
       .map((label, i) => choice(i + 1, `${i + 1} · ${label}`, idea?.impact || 2)).join('')}</select></label>
     <label>Effort in days<input type="number" name="days" required min="1" max="365" step="1" value="${idea?.days || 2}"></label></div>
     <label>How will you know it worked?<textarea name="measure" maxlength="180" required placeholder="An outcome to measure, not a promised result">${esc(idea?.measure || '')}</textarea></label>
-    <button class="primary">${idea ? 'Save inputs' : 'Add idea'}</button></form>`);
+    <div class="row"><button class="primary">${idea ? 'Save inputs' : 'Add idea'}</button>
+      ${idea ? `<button type="button" class="link danger" data-action="remove-idea" data-id="${esc(id)}">Delete idea</button>` : ''}</div></form>`);
 }
 
-function feedbackDialog() {
-  show('Add feedback', `<form data-form="note">
-    <label>Member ID<input name="person" placeholder="e.g. M20" maxlength="24" required></label>
+function feedbackDialog(id) {
+  const note = board().notes.find(item => item.id === Number(id));
+  show(note ? 'Edit feedback' : 'Add feedback', `<form data-form="note" data-id="${note?.id || ''}">
+    <label>Member ID<input name="person" value="${esc(note?.person || '')}" placeholder="e.g. M20" maxlength="24" required></label>
     <p class="hint">Use the same anonymous ID for follow-ups from one member.</p>
-    <label>Source<select name="source">${sources.map(name => choice(name, name)).join('')}</select></label>
-    <label>What did they say?<textarea name="text" required maxlength="600" rows="4"></textarea></label>
-    <button class="primary">Send to inbox</button></form>`);
+    <label>Source<select name="source">${Workspace.sources.map(name => choice(name, name, note?.source)).join('')}</select></label>
+    <label>What did they say?<textarea name="text" required maxlength="600" rows="4">${esc(note?.text || '')}</textarea></label>
+    ${note?.idea || note?.parked ? '<p class="hint">Editing returns this note to the inbox for review. Saved decisions keep the original quote.</p>' : ''}
+    <div class="row"><button class="primary">${note ? 'Save note' : 'Send to inbox'}</button>
+      ${note ? `<button type="button" class="link danger" data-action="remove-note" data-id="${note.id}">Delete note</button>` : ''}</div></form>`);
 }
 
 function recordDialog() {
   const idea = board().ideas.find(item => item.id === selected);
   show('Record decision', `<p>${esc(idea.title)}</p>
-    <form data-form="record">
-      <label>Decision<select name="call"><option>Build</option><option>Explore</option><option>Defer</option><option>Decline</option></select></label>
+    <form data-form="record" data-id="${esc(idea.id)}" data-mode="${app.mode}">
+      <label>Decision<select name="call">${Workspace.calls.map(call => choice(call, call)).join('')}</select></label>
       <label>Why this over the alternatives?<textarea name="reason" maxlength="500" rows="4" required></textarea></label>
       <p class="hint">Saves the score, outcome measure and linked quotes as they are now. The ranking stays editable.</p>
       <button class="primary">Save decision</button>
@@ -316,12 +426,141 @@ function detail(idea, index) {
   </div>`;
 }
 
-function download(item) {
+function download(filename, contents, type) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([Desk.brief(item)], { type: 'text/markdown' }));
-  a.download = 'decision-' + item.date.replace(/\D/g, '') + '.md';
+  a.href = URL.createObjectURL(new Blob([contents], { type }));
+  a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function inventory(project) {
+  return [count(project.ideas.length, 'idea'), count(project.notes.length, 'note'),
+    count(project.decisions.length, 'decision')].join(' · ');
+}
+
+function downloadBackup() {
+  try {
+    const project = store.read()[app.active];
+    const changed = JSON.stringify(project) !== JSON.stringify(dialogBoard);
+    $('#inventory').textContent = inventory(project) + (changed ? ' · Updated since opening' : '');
+    download('decision-desk-' + app.active + '.json', Workspace.backup(project), 'application/json');
+  } catch {
+    reportError('Could not read the current desk. No backup was downloaded. Keep this tab open and try again.');
+  }
+}
+
+function chooseFile(limit, use) {
+  const input = modal.querySelector('input[type=file]');
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    const controls = modal.querySelectorAll('textarea, button:not(.close), input');
+    controls.forEach(control => { control.disabled = true; });
+    modal.querySelector('[role=alert]')?.remove();
+    try {
+      if (file.size > limit * 1024 * 1024) throw new Error('Choose a file smaller than ' + limit + ' MB.');
+      const raw = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      if (modal.open && input.isConnected) use(raw);
+    } catch (error) {
+      if (modal.open && input.isConnected) {
+        reportError(error instanceof TypeError ? 'Choose a UTF-8 text file.' : error.message);
+      }
+    } finally {
+      input.value = '';
+      controls.forEach(control => { control.disabled = false; });
+    }
+  };
+}
+
+function confirmDialog(title, content, label, confirm, back) {
+  show(title, `${content}<div class="actions">
+    <button class="secondary" id="back">${back ? 'Edit rows' : 'Cancel'}</button>
+    <button class="primary" id="confirm">${label}</button></div>`);
+  $('#back').onclick = back || (() => modal.close());
+  $('#confirm').onclick = confirm;
+  $('#back').focus({ preventScroll: true });
+}
+
+function importDialog(raw = '') {
+  show('Import feedback', `<p>Paste three spreadsheet columns or open a UTF-8 CSV. Use one anonymous ID per member. All notes start in Pending.</p>
+    <label>Member ID, source, comment<textarea id="batch" rows="6" spellcheck="false"
+      placeholder="person,source,text&#10;M1,Survey,Show the class schedule&#10;M2,Support,Send me a reminder"></textarea></label>
+    <p class="note">Up to ${Workspace.batchLimit} rows. Sources: ${Workspace.sources.join(', ')}. Use tabs or commas. The header shown above is optional.</p>
+    <label>Load CSV into the editor<input type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values"></label>
+    <div class="actions"><button id="preview" class="primary">Preview notes</button></div>`);
+  const editor = $('#batch');
+  editor.value = raw;
+  chooseFile(4, value => { editor.value = value; });
+  $('#preview').onclick = () => {
+    const draft = editor.value;
+    let rows;
+    try { rows = feedbackRows(draft, Workspace); }
+    catch (error) { reportError(error.message); return; }
+    const total = count(rows.length, 'note');
+    confirmDialog('Review feedback', `<p>Add ${total} to <b>${esc(board().name)}</b>? No ideas will be linked automatically.</p>
+      <ol class="preview" tabindex="0" aria-label="Notes to import">${rows.map(row =>
+        `<li><b>${esc(row.person)} · ${esc(row.source)}</b><p>${esc(row.text)}</p></li>`).join('')}</ol>`,
+    'Add ' + total, async () => {
+      if (!await save((project, previous) => {
+        requireCurrent(previous, project);
+        Workspace.addNotes(project, rows);
+      })) return;
+      filter = 'open';
+      modal.close();
+      flash('Added ' + total + ' for review.');
+      go('inbox');
+    }, () => importDialog(draft));
+  };
+}
+
+function restoreDialog() {
+  show('Restore backup', `<p>Choose a Decision Desk JSON backup of ${esc(board().name)}. Review it before replacing any data.</p>
+    <label>Backup file<input type="file" accept=".json,application/json"></label>`);
+  chooseFile(32, raw => replaceDialog(Workspace.restore(raw, board().name)));
+}
+
+function replaceDialog(replacement, reset = false) {
+  const name = esc(board().name);
+  confirmDialog(reset ? 'Discard changes?' : 'Restore ' + name + '?',
+    `<p>This replaces <b>${name}</b> only. It cannot be undone.</p>
+      <h3>Current desk</h3><p>${inventory(board())}</p>
+      <h3>${reset ? 'After reset' : 'From backup'}</h3><p>${inventory(replacement)}</p>`,
+    reset ? 'Discard changes' : 'Replace ' + name, async () => {
+      if (!await save((project, previous) => {
+        requireCurrent(previous, project);
+        Workspace.replace(project, replacement);
+      })) return;
+      selected = undefined;
+      filter = 'open';
+      modal.close();
+      flash(reset ? 'Workspace reset.' : 'Backup restored.');
+      go('backlog');
+    });
+}
+
+function removeDialog(kind, id) {
+  let description;
+  if (kind === 'idea') {
+    const idea = board().ideas.find(item => item.id === id);
+    const linked = board().notes.filter(note => note.idea === id).length;
+    description = `<b>${esc(idea.title)}</b></p><p>Move ${count(linked, 'linked note')} back to Pending. Saved decisions will not change.`;
+  } else if (kind === 'note') {
+    description = esc(board().notes.find(item => item.id === Number(id)).text) +
+      '</p><p>Saved decisions keep their copies of this quote.';
+  } else {
+    const decision = board().decisions[Number(id)];
+    description = `<b>${esc(decision.call)}: ${esc(decision.title)}</b></p><p>${esc(decision.reason)}</p><p>The original notes and ideas will not change.`;
+  }
+  confirmDialog('Delete ' + kind + '?', `<p>${description}</p><p>This cannot be undone.</p>`,
+    'Delete ' + kind, async () => {
+      if (!await save((project, previous) => {
+        requireCurrent(previous, project);
+        Workspace.remove(project, kind, id);
+      })) return;
+      modal.close();
+      go(view);
+    });
 }
 
 function go(page) {
@@ -332,33 +571,34 @@ function go(page) {
   }
 }
 
-function switchBoard(name) {
-  app.active = name;
+async function switchBoard(name) {
+  if (!await preference('active', name)) return;
   selected = undefined;
   filter = 'open';
   modal.close();
-  save();
   go('backlog');
 }
 
-function act(action, id) {
+async function act(action, id) {
   switch (action) {
     case 'close': modal.close(); break;
     case 'workspace': workspaceDialog(); break;
-    case 'switch': switchBoard(app.active === 'sample' ? 'own' : 'sample'); break;
-    case 'reset':
-      show('Discard changes?', `<p>This replaces the notes, ideas and decisions in ${esc(board().name)} only. You cannot undo it.</p>
-        <div class="actions"><button class="secondary" data-action="close">Cancel</button>
-        <button class="primary" data-action="discard">Discard changes</button></div>`);
-      break;
-    case 'discard':
-      app[app.active] = initial()[app.active];
-      switchBoard(app.active);
+    case 'switch': await switchBoard(app.active === 'sample' ? 'own' : 'sample'); break;
+    case 'backup': downloadBackup(); break;
+    case 'restore': restoreDialog(); break;
+    case 'reset': replaceDialog(initial()[app.active], true); break;
+    case 'import': importDialog(); break;
+    case 'remove-idea': case 'remove-note': case 'remove-decision':
+      removeDialog(action.slice(7), id);
       break;
     case 'idea': ideaDialog(id); break;
-    case 'note': feedbackDialog(); break;
+    case 'note': feedbackDialog(id); break;
     case 'record': recordDialog(); break;
-    case 'download': download(board().decisions[Number(id)]); break;
+    case 'download': {
+      const item = board().decisions[Number(id)];
+      download('decision-' + item.date.replace(/\D/g, '') + '.md', Desk.brief(item), 'text/markdown');
+      break;
+    }
     case 'select':
       selected = id;
       render();
@@ -366,11 +606,10 @@ function act(action, id) {
       else $('.ranks [aria-pressed=true]').focus({ preventScroll: true });
       break;
     case 'mode':
-      app.mode = id;
+      if (!await preference('mode', id) || view !== 'backlog') return;
       selected = undefined;
-      save();
       render();
-      $('.toggle [aria-pressed=true]').focus({ preventScroll: true });
+      $('.toggle [aria-pressed=true]')?.focus({ preventScroll: true });
       break;
     case 'filter':
       filter = id;
@@ -396,6 +635,12 @@ function act(action, id) {
   }
 }
 
+$('.skip').addEventListener('click', event => {
+  event.preventDefault();
+  main.focus();
+  main.scrollIntoView({ block: 'start' });
+});
+
 document.addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
   if (button) act(button.dataset.action, button.dataset.id);
@@ -403,20 +648,26 @@ document.addEventListener('click', event => {
 
 document.addEventListener('input', event => {
   if (event.target.id === 'cutoff') {
-    app.cutoff = Number(event.target.value) / 100;
-    evaluateLab();
+    evaluateLab(Number(event.target.value) / 100);
   } else if (event.target.form) event.target.setCustomValidity('');
 });
 
-document.addEventListener('change', event => {
-  if (event.target.id === 'cutoff') save();
+document.addEventListener('change', async event => {
+  if (event.target.name === 'target') event.target.dataset.edited = 'true';
+  if (event.target.id === 'cutoff') {
+    const cutoff = Number(event.target.value) / 100;
+    if (!await preference('cutoff', cutoff) && !writing && view === 'evaluation') {
+      $('#cutoff').value = Math.round(app.cutoff * 100);
+      evaluateLab();
+    }
+  }
   if (event.target.id === 'outcome') {
     labFilter = event.target.value;
     evaluateLab();
   }
 });
 
-document.addEventListener('submit', event => {
+document.addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.target;
   const { id } = form.dataset;
@@ -430,47 +681,69 @@ document.addEventListener('submit', event => {
     }
     data.set(name, value.trim());
   }
-  const project = board();
-  let destination = view;
-  switch (form.dataset.form) {
-    case 'idea': {
+  const kind = form.dataset.form;
+  const active = app.active;
+  const destination = kind === 'record' ? 'decisions' : kind === 'note' ? 'inbox' : view;
+  let message;
+  let nextSelection = selected;
+  const saved = await save((project, previous) => {
+    if (kind === 'idea') {
       const title = data.get('title');
       if (project.ideas.some(item => item.id !== id && item.title.toLowerCase() === title.toLowerCase())) {
-        const input = form.elements.namedItem('title');
-        input.setCustomValidity('That idea already exists.');
-        input.reportValidity();
-        return;
+        throw new DeskError('That idea already exists.');
       }
       const inputs = { title, days: Number(data.get('days')), impact: Number(data.get('impact')), measure: data.get('measure') };
-      selected = id || 'idea-' + (project.ideas.length + 1);
-      if (id) Object.assign(project.ideas.find(idea => idea.id === id), inputs);
-      else project.ideas.push({ id: selected, ...inputs });
-      flash(id ? 'Inputs saved.' : 'Idea added. Link feedback in the inbox.');
-      break;
-    }
-    case 'note': {
-      const id = project.notes.reduce((n, note) => Math.max(n, note.id), 0) + 1;
-      project.notes.unshift({ id, ...Object.fromEntries(data), idea: null });
-      filter = 'open';
-      destination = 'inbox';
-      break;
-    }
-    case 'link': {
-      const note = byId(id);
+      if (id) {
+        const item = project.ideas.find(idea => idea.id === id);
+        requireCurrent(previous.ideas.find(idea => idea.id === id), item);
+        Object.assign(item, inputs);
+      } else {
+        nextSelection = 'idea-' + Workspace.nextId(project);
+        project.ideas.push({ id: nextSelection, ...inputs });
+      }
+      message = id ? 'Inputs saved.' : 'Idea added. Link feedback in the inbox.';
+    } else if (kind === 'note') {
+      const inputs = Object.fromEntries(data);
+      if (id) {
+        const note = project.notes.find(item => item.id === Number(id));
+        requireCurrent(previous.notes.find(item => item.id === Number(id)), note);
+        if (Object.entries(inputs).some(([key, value]) => note[key] !== value)) {
+          Object.assign(note, inputs, { idea: null, parked: false });
+          message = 'Note updated. Review it in Pending.';
+        }
+      } else {
+        Workspace.addNotes(project, [inputs]);
+        message = 'Note added for review.';
+      }
+    } else if (kind === 'link') {
+      const note = project.notes.find(note => note.id === Number(id));
+      requireCurrent(previous.notes.find(note => note.id === Number(id)), note);
       const target = data.get('target');
+      const idea = project.ideas.find(idea => idea.id === target);
+      requireCurrent(previous.ideas.find(idea => idea.id === target), idea);
       note.parked = target === 'park';
-      note.idea = project.ideas.find(idea => idea.id === target)?.id || null;
-      selected = note.idea;
-      flash(note.idea ? 'Linked to ' + ideaName(note.idea) : note.parked ? 'Note set aside.' : 'Returned to the inbox.');
-      break;
+      note.idea = idea?.id || null;
+      nextSelection = note.idea;
+      message = idea ? 'Linked to ' + idea.title : note.parked ? 'Note set aside.' : 'Returned to the inbox.';
+    } else if (kind === 'record') {
+      requireCurrent(previous.ideas, project.ideas);
+      requireCurrent(previous.notes.filter(note => note.idea), project.notes.filter(note => note.idea));
+      nextSelection = id;
+      project.decisions.unshift(Desk.record(project, id, form.dataset.mode, data.get('call'), data.get('reason'), active === 'sample'));
     }
-    case 'record':
-      project.decisions.unshift(Desk.record(project, selected, app.mode, data.get('call'), data.get('reason'), app.active === 'sample'));
-      destination = 'decisions';
-      break;
+  });
+  if (!saved) return;
+  if (kind === 'link') {
+    if (view === 'inbox' && !modal.open && app.active === active) {
+      selected = nextSelection;
+      flash(message);
+    }
+    return;
   }
-  if (modal.open) modal.close();
-  save();
+  if (kind === 'note' && message) filter = 'open';
+  selected = nextSelection;
+  if (message) flash(message);
+  modal.close();
   go(destination);
 });
 
@@ -481,5 +754,4 @@ window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);
 });
 
-save();
 render();

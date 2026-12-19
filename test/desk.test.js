@@ -72,6 +72,17 @@ test('out-of-scope suggestions count as errors, not as abstentions', () => {
   assert.equal(none.coverage, 0);
 });
 
+test('a displayed match never rounds a held note up to the cutoff', () => {
+  const note = { idea: 'test' };
+  for (const [value, display, suggestion] of [
+    [0.3371, '33.71%', null], [0.339999, '<34%', null],
+    [0.34, '34.00%', 'test'], [0.3425, '34.25%', 'test']
+  ]) {
+    assert.equal(Desk.similarity(value), display);
+    assert.equal(Desk.suggest({ note, score: value }, 0.34), suggestion);
+  }
+});
+
 test('the published example trades coverage for fewer mistakes on separate notes', () => {
   const notes = sampleStudio().notes;
   const training = new Set(notes.map(note => note.text));

@@ -1,0 +1,49 @@
+'use strict';
+
+const workspaceData = typeof module !== 'undefined' ? require('./workspace.js') : Workspace;
+
+// Re-read inside the lock. A storage event can arrive after a second tab has clicked Save.
+function deskStore(initial, storage, locks) {
+  const key = 'decision-desk:v1';
+  let memory = initial();
+
+  function validate(state) {
+    if (!['own', 'sample'].includes(state.active) || !['reach', 'value'].includes(state.mode) ||
+        !Number.isFinite(state.cutoff) || state.cutoff < 0 || state.cutoff > 1) {
+      throw new Error('Unreadable workspace');
+    }
+    workspaceData.validate(state.sample, 'Kiln Club');
+    workspaceData.validate(state.own, 'My desk');
+    return state;
+  }
+
+  function read() {
+    if (!storage) return structuredClone(memory);
+    const raw = storage.getItem(key);
+    return raw === null ? initial() : validate(JSON.parse(raw));
+  }
+
+  async function write(change) {
+    function commit() {
+      const latest = read();
+      change(latest);
+      validate(latest);
+      if (storage) storage.setItem(key, JSON.stringify(latest));
+      else memory = structuredClone(latest);
+      return latest;
+    }
+    return storage && locks ? locks.request(key, async () => commit()) : commit();
+  }
+
+  return { key, read, write };
+}
+
+class DeskError extends Error {}
+
+function requireCurrent(previous, latest) {
+  if (JSON.stringify(previous) !== JSON.stringify(latest)) {
+    throw new DeskError('Another tab changed this data. Nothing was saved. Copy any draft, then close and review the latest version.');
+  }
+}
+
+if (typeof module !== 'undefined') module.exports = { deskStore, requireCurrent, DeskError };

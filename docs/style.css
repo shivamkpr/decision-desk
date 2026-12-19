@@ -38,6 +38,8 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 a, .link { color: var(--green); text-decoration: none; }
 a:hover, .link:hover { text-decoration: underline; text-underline-offset: 4px; }
 .link { padding: 0; }
+.danger, [role=alert] { color: var(--rust); }
+.warning { background: #fff0db; color: var(--rust); padding: 10px 5%; text-align: center; font-size: .9rem; }
 :focus-visible { outline: 3px solid #b66327; outline-offset: 3px; }
 .primary { background: var(--green); color: white; }
 .primary:hover { background: #20695a; }
@@ -137,6 +139,9 @@ summary { padding: 12px 0; color: var(--green); font-size: .9rem; font-weight: 6
 .review, .lab { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 32px; align-items: center; }
 .review { padding: 24px 0; margin-top: 12px; border-top: 1px solid var(--line); }
 .review blockquote { margin: 0 0 10px; }
+.review .row { flex-wrap: wrap; gap: 0 12px; }
+.review .link { font-size: .84rem; }
+.status { overflow-wrap: anywhere; }
 .review form { display: flex; gap: 12px; align-items: end; }
 .review label { flex: 1; min-width: 0; }
 .status { font-size: .92rem; color: var(--green); }
@@ -204,6 +209,18 @@ dialog .close { font-size: 1.5rem; padding: 0; min-width: 44px; }
 dialog form { display: grid; gap: 18px; margin-top: 16px; }
 dialog > p { margin: 12px 0 20px; }
 dialog .hint { margin-top: -10px; }
+dialog .note, .manage p { margin: 8px 0 16px; }
+dialog [role=alert] { margin-bottom: 0; }
+dialog input[type=file] { margin-bottom: 16px; font-size: .9rem; }
+dialog .actions button { flex-grow: 1; }
+dialog label, dialog .row > * { min-width: 0; }
+.manage { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 20px; }
+.manage .note { margin: 16px 0 4px; }
+.preview { max-height: 40dvh; overflow: auto; margin: 0 0 20px; padding: 0 12px 0 40px; background: var(--paper); border-radius: 6px; }
+.preview li { padding: 12px 0; font-size: .9rem; }
+.preview li + li { border-top: 1px solid var(--line); }
+.preview b { color: var(--green); font-size: .84rem; }
+.preview p { white-space: pre-wrap; }
 .fields { display: grid; grid-template-columns: 1.6fr 1fr; gap: 16px; }
 footer { padding: 32px 0 24px; flex-wrap: wrap; }
 footer div { gap: 24px; }
@@ -260,7 +277,7 @@ footer a, footer .link { font-size: inherit; }
   .score { font-size: 1rem; }
   .intro .actions, .review form { gap: 8px; }
   .intro button, .review button { padding-inline: 10px; }
-  .review form, .fields { display: grid; grid-template-columns: 1fr; }
+  .review form, .fields { display: grid; grid-template-columns: minmax(0, 1fr); }
   .feature .row, .quotes .row, .logged .row { flex-wrap: wrap; gap: 4px; }
   dialog { padding: 12px 20px 24px; }
   .footnote { flex-wrap: wrap; gap: 0; }

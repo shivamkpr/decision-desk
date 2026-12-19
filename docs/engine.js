@@ -36,6 +36,13 @@ const Desk = (() => {
     return match.note && match.score >= cutoff ? match.note.idea : null;
   }
 
+  // Never round a score up across a whole-percent slider boundary.
+  function similarity(value) {
+    const whole = Math.round(value * 100);
+    const shown = (value * 100).toFixed(2);
+    return (Number(shown) === whole && value < whole / 100 ? '<' + whole : shown) + '%';
+  }
+
   function evaluate(predict, examples, cutoff) {
     const rows = examples.map(({ expected, text }) => {
       const match = predict(text);
@@ -92,7 +99,7 @@ const Desk = (() => {
     ].join('\n');
   }
 
-  return { train, suggest, evaluate, rank, record, scoreLabel, formula, brief };
+  return { train, suggest, similarity, evaluate, rank, record, scoreLabel, formula, brief };
 })();
 
 if (typeof module !== 'undefined') module.exports = Desk;

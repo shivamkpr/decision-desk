@@ -1,0 +1,8 @@
+[
+  { "text": "Alert me as soon as a waitlist seat opens.", "expected": "wait" },
+  { "text": "Could I reschedule on my phone rather than visiting the desk?", "expected": "move" },
+  { "text": "Show today's clay stock before I come in.", "expected": "stock" },
+  { "text": "Let me know when my cups are ready for pickup.", "expected": "ready" },
+  { "text": "Can two friends split the class fee?", "expected": "split" },
+  { "text": "Can we have a shelf for bicycle helmets?", "expected": null }
+]
