@@ -12,6 +12,11 @@ function deskStore(initial, storage, locks) {
         !Number.isFinite(state.cutoff) || state.cutoff < 0 || state.cutoff > 1) {
       throw new Error('Unreadable workspace');
     }
+    // Existing desks shared one cutoff. Seed the personal setting before either one changes.
+    if (state.ownCutoff === undefined) state.ownCutoff = state.cutoff;
+    if (!Number.isFinite(state.ownCutoff) || state.ownCutoff < 0 || state.ownCutoff > 1) {
+      throw new Error('Unreadable personal cutoff');
+    }
     workspaceData.validate(state.sample, 'Kiln Club');
     workspaceData.validate(state.own, 'My desk');
     return state;

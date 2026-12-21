@@ -1,6 +1,7 @@
 'use strict';
 
 const Workspace = (() => {
+  const follow = typeof module !== 'undefined' ? require('./followup.js') : FollowUp;
   const sources = ['Interview', 'Survey', 'Support', 'Other'];
   const calls = ['Build', 'Explore', 'Defer', 'Decline'];
   const maxId = 999_999_999_999_999;
@@ -13,25 +14,57 @@ const Workspace = (() => {
     Object.keys(item).every(key => allowed.includes(key));
   const ideaFields = ['id', 'title', 'days', 'impact', 'measure'];
 
+  const ideaId = id => typeof id === 'string' && /^(wait|move|stock|ready|split|idea-[1-9]\d{0,14})$/.test(id);
+  const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString() === value;
+  const day = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    value.slice(0, 4) !== '0000' && timestamp(value + 'T00:00:00.000Z');
+  const ratio = n => Number.isFinite(n) && n >= 0 && n <= 1;
+  const metric = n => Number.isFinite(n) && Math.abs(n) <= 1e12;
+  const routing = id => ['open', 'park'].includes(id) || ideaId(id);
+
   function validIdea(item) {
-    return typeof item.id === 'string' && /^(wait|move|stock|ready|split|idea-[1-9]\d{0,14})$/.test(item.id) &&
+    return ideaId(item.id) &&
       singleLine(item.title, 72) && text(item.measure, 180) &&
       positive(item.days) && item.days <= 365 && [1, 2, 3].includes(item.impact);
   }
 
+  function validReviews(note) {
+    if (note.reviews === undefined) return true;
+    if (!Array.isArray(note.reviews) || !note.reviews.length) return false;
+    if (!note.reviews.every((r, index) =>
+      fields(r, ['at', 'from', 'target', 'candidate', 'score', 'cutoff']) &&
+      timestamp(r.at) && routing(r.from) && routing(r.target) && r.from !== r.target &&
+      (!index || note.reviews[index - 1].target === r.from) &&
+      ratio(r.cutoff) && ratio(r.score) && (r.candidate === null ? r.score === 0 : ideaId(r.candidate) && r.score > 0))) {
+      return false;
+    }
+    return note.reviews.at(-1).target === (note.idea || (note.parked ? 'park' : 'open'));
+  }
+
   function validNote(note, ideas) {
-    return fields(note, ['id', 'person', 'source', 'text', 'idea', 'parked']) &&
+    return fields(note, ['id', 'person', 'source', 'text', 'idea', 'parked', 'reviews']) && validReviews(note) &&
       positive(note.id) && singleLine(note.person, 24) && sources.includes(note.source) && text(note.text, 600) &&
       (note.parked === undefined || typeof note.parked === 'boolean') &&
       (note.idea === null || (!note.parked && ideas.has(note.idea)));
   }
 
+  function validPlan(plan) {
+    return plan === undefined || (fields(plan, ['owner', 'phase', 'direction', 'unit', 'target', 'due', 'results']) &&
+      singleLine(plan.owner, 48) && follow.phases.includes(plan.phase) && follow.directions.includes(plan.direction) &&
+      singleLine(plan.unit, 24) && metric(plan.target) && Array.isArray(plan.results) &&
+      (day(plan.due) || (plan.due === null && plan.results.length > 0)) &&
+      plan.results.every(r => fields(r, ['date', 'at', 'actual', 'action', 'lesson', 'phase']) &&
+        day(r.date) && (r.at === undefined || timestamp(r.at)) &&
+        metric(r.actual) && follow.actions.includes(r.action) && text(r.lesson, 500) &&
+        follow.phases.includes(r.phase)));
+  }
+
   function validDecision(item, sample) {
     if (!fields(item, [...ideaFields, 'reach', 'score', 'evidence', 'mode', 'rank', 'sample',
-      'call', 'reason', 'alternative', 'date']) || !validIdea(item) || item.sample !== sample ||
+      'call', 'reason', 'alternative', 'date', 'plan']) || !validIdea(item) || item.sample !== sample || !validPlan(item.plan) ||
       !['reach', 'value'].includes(item.mode) || !positive(item.rank) || !calls.includes(item.call) ||
-      !text(item.reason, 500) || typeof item.date !== 'string' || !Number.isFinite(Date.parse(item.date)) ||
-      new Date(item.date).toISOString() !== item.date || !Array.isArray(item.evidence) || !item.evidence.length) {
+      !text(item.reason, 500) || !timestamp(item.date) || !Array.isArray(item.evidence) || !item.evidence.length) {
       return false;
     }
     // A snapshot can outlive its idea and every note on the current desk.
@@ -84,15 +117,15 @@ const Workspace = (() => {
   }
 
   function backup(project) {
-    return JSON.stringify({ format: 'decision-desk', version: 1, workspace: validate(project, project.name) });
+    return JSON.stringify({ format: 'decision-desk', version: 2, workspace: validate(project, project.name) });
   }
 
   function restore(raw, name) {
     let data;
     try { data = JSON.parse(raw); }
     catch { throw new Error('This file is not valid JSON. Choose a Decision Desk backup.'); }
-    if (!fields(data, ['format', 'version', 'workspace']) || data.format !== 'decision-desk' || data.version !== 1) {
-      throw new Error('Unsupported backup. Choose a Decision Desk version 1 backup.');
+    if (!fields(data, ['format', 'version', 'workspace']) || data.format !== 'decision-desk' || ![1, 2].includes(data.version)) {
+      throw new Error('Unsupported backup. Choose a Decision Desk version 1 or 2 backup.');
     }
     const project = validate(data.workspace, name);
     if ((project.lastId ?? highestId(project)) > maxId - batchLimit) {
@@ -115,7 +148,11 @@ const Workspace = (() => {
     project.lastId ??= highestId(project);
     if (kind === 'idea') {
       project.ideas = project.ideas.filter(idea => idea.id !== id);
-      for (const note of project.notes) if (note.idea === id) note.idea = null;
+      for (const note of project.notes) {
+        if (note.idea !== id) continue;
+        note.idea = null;
+        delete note.reviews;
+      }
     } else if (kind === 'note') {
       project.notes = project.notes.filter(note => note.id !== Number(id));
     } else if (kind === 'decision') {

@@ -84,6 +84,15 @@ test('an invalid saved desk cannot be overwritten by changing preferences', asyn
   assert.equal(storage.getItem(first.key), raw);
 });
 
+test('the old shared setting seeds two independent workspace cutoffs', async () => {
+  const { first, second, storage, initial } = tabs();
+  storage.setItem(first.key, JSON.stringify({ ...initial(), cutoff: 0.42 }));
+  await first.write(state => { state.cutoff = 0.95; });
+  assert.equal(second.read().ownCutoff, 0.42);
+  await second.write(state => { state.ownCutoff = 0.25; });
+  assert.equal(first.read().cutoff, 0.95);
+});
+
 test('memory-only mode isolates failed changes and separate tabs', async () => {
   const { initial } = tabs();
   const first = deskStore(initial);

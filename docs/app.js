@@ -15,7 +15,7 @@ function initial() {
   return {
     active: 'sample', sample: sampleStudio(),
     own: { name: 'My desk', ideas: [], notes: [], decisions: [] },
-    cutoff: 0.3, mode: 'value'
+    cutoff: 0.3, ownCutoff: 0.3, mode: 'value', started: false
   };
 }
 
@@ -24,15 +24,18 @@ let app;
 let writing = 0;
 let savingDialog = false;
 let dialogBoard;
+let renderedInbox;
+let switchVersion = 0;
 let storageLabel;
 const storageStatus = $('#storage');
 try {
   store = deskStore(initial, localStorage, navigator.locks);
   app = store.read();
-  // Some browsers allow reads but provide zero writable quota. Never probe with the desk itself.
+  // A first visit needs room for the full initial state. Never probe with the desk itself.
   const probe = store.key + ':probe';
   if (localStorage.getItem(probe) === null) {
-    localStorage.setItem(probe, '1');
+    const size = localStorage.getItem(store.key) === null ? JSON.stringify(app).length : 1;
+    localStorage.setItem(probe, '0'.repeat(size));
     localStorage.removeItem(probe);
   }
   storageLabel = navigator.locks ? 'Browser storage · No uploads' : 'Browser storage · Edit in one tab at a time';
@@ -50,9 +53,15 @@ let selected;
 let filter = 'open';
 let view;
 let labFilter = 'all';
+let labMode;
+let tour = 0;
+let startImport = false;
+let shownDay;
 let toastTimer;
 const board = () => app[app.active];
-const inbox = () => board().notes.filter(note => !note.idea && !note.parked);
+const inbox = () => board().notes.filter(Insights.pending);
+const cutoffKey = () => app.active === 'own' ? 'ownCutoff' : 'cutoff';
+const threshold = () => app[cutoffKey()];
 const ideaName = (id, project = board()) => project.ideas.find(idea => idea.id === id)?.title || 'No fit';
 
 function sync() {
@@ -62,23 +71,15 @@ function sync() {
     // A remote update must not change which desk or ranking this tab is looking at.
     const updated = { ...latest, active: app.active, mode: app.mode };
     const previous = board();
-    const cutoffChanged = updated.cutoff !== app.cutoff;
+    const cutoffChanged = updated[cutoffKey()] !== threshold();
+    const exampleChanged = updated.cutoff !== app.cutoff;
     const changed = JSON.stringify(previous) !== JSON.stringify(updated[app.active]);
     app = updated;
     if (changed || (cutoffChanged && view === 'inbox')) {
-      const drafts = [...main.querySelectorAll('select[data-edited]')];
       render();
-      for (const draft of drafts) {
-        const id = Number(draft.form.dataset.id);
-        const note = desk => desk.notes.find(item => item.id === id);
-        const target = main.querySelector(`form[data-id="${id}"] select`);
-        if (!target || JSON.stringify(note(previous)) !== JSON.stringify(note(board()))) continue;
-        if ([...target.options].some(option => option.value === draft.value)) {
-          target.value = draft.value;
-          target.dataset.edited = 'true';
-        }
-      }
-    } else if (cutoffChanged && view === 'evaluation') {
+    } else if (view === 'evaluation' && labMode === 'reviews' && cutoffChanged) {
+      render();
+    } else if (view === 'evaluation' && labMode === 'sample' && exampleChanged) {
       $('#cutoff').value = Math.round(app.cutoff * 100);
       evaluateLab();
     }
@@ -117,14 +118,21 @@ function reportError(message) {
 async function save(change, preference) {
   const dialog = modal.open && modal.firstElementChild;
   if (dialog && savingDialog) return false;
+  const switching = preference === 'active' && ++switchVersion;
+  const origin = location.hash;
+  const cancelled = () => switching && (switching !== switchVersion || origin !== location.hash);
   if (dialog) savingDialog = modal.inert = true;
   writing++;
   const { active } = app;
   const previous = dialog ? dialogBoard : board();
   try {
-    const latest = await store.write(state => change(state[active], previous, state));
+    const latest = await store.write(state => {
+      if (cancelled()) throw new DeskError('Workspace switch cancelled.');
+      change(state[active], previous, state);
+      state.started = true;
+    });
     // Back/Forward can dismiss a dialog while its save waits for another tab.
-    if (dialog && (!modal.open || !dialog.isConnected)) return false;
+    if (cancelled() || (dialog && (!modal.open || !dialog.isConnected))) return false;
     // Background saves are applied by sync, after any newer draft has closed.
     if (preference === 'active') app = { ...latest, mode: app.mode };
     else if (preference === 'mode') app.mode = latest.mode;
@@ -132,6 +140,7 @@ async function save(change, preference) {
     storageStatus.textContent = storageLabel;
     return true;
   } catch (error) {
+    if (cancelled()) return false;
     const message = error instanceof DeskError ? error.message :
       'Save failed. Check browser storage and try again. Your previous data is unchanged.';
     if (!(error instanceof DeskError)) storageStatus.textContent = 'Last save failed · Back up your desk before reloading';
@@ -156,6 +165,7 @@ function flash(message) {
 }
 
 function show(title, content) {
+  switchVersion++;
   if (!modal.open) dialogBoard = board();
   modal.innerHTML = `<div class="row">
     <h2 id="dialog-title">${title}</h2><button type="button" class="close" data-action="close" aria-label="Close">×</button>
@@ -166,7 +176,7 @@ function show(title, content) {
 }
 
 function intro(title, details, actions = '') {
-  const context = view === 'evaluation' ? 'Kiln Club / Fictional tuning set'
+  const context = view === 'evaluation' && labMode === 'sample' ? 'Kiln Club / Fictional tuning set'
     : app.active === 'sample' ? 'Kiln Club / Fictional studio' : 'My desk / Local workspace';
   return `<div class="intro row"><div>
     <div class="eyebrow">${context}</div><h1>${title}</h1><p>${details}</p></div>
@@ -179,10 +189,20 @@ function empty(title, detail, action = '') {
 
 const addNote = '<button class="primary" data-action="note">+ Add feedback</button>';
 const addIdea = '<button class="secondary" data-action="idea">+ New idea</button>';
+const importNotes = '<button class="primary" data-action="import">Import notes</button>';
+const askDesk = '<button class="secondary" data-action="ask">Ask the desk</button>';
+
+function rankSwitch() {
+  return `<div class="toggle" role="group" aria-label="Rank by">
+    <button data-action="mode" data-id="value" aria-pressed="${app.mode === 'value'}">Value / day</button>
+    <button data-action="mode" data-id="reach" aria-pressed="${app.mode === 'reach'}">Reach</button>
+  </div>`;
+}
 
 function summary(ranked) {
   const idea = ranked[0];
   if (!idea?.reach) return 'Link feedback to an idea in the <a href="#inbox">inbox</a> to start ranking.';
+  if (ranked.filter(row => row.reach).length === 1) return 'Only <strong>' + esc(idea.title) + '</strong> has linked evidence. Review another option before comparing.';
   const other = Desk.rank(board(), app.mode === 'value' ? 'reach' : 'value')[0];
   if (idea.id === other.id) return `<strong>${esc(idea.title)}</strong> comes first by both reach and value per day.`;
   return `<strong>${esc(idea.title)}</strong> leads on ${app.mode === 'value' ? 'value per day' : 'reach'}.
@@ -194,21 +214,15 @@ function backlog() {
   const total = board().notes.filter(note => note.idea).length;
   const head = intro('What should we build next?',
     `${count(ranked.length, 'idea')} ranked from ${count(total, 'linked note')}. <a href="#inbox">${inbox().length} waiting for review →</a>`,
-    addIdea + addNote);
-  if (!ranked.length) return head + empty('Start with a product bet',
-    'Use New idea to add two options. Estimate the impact and effort, then add feedback and confirm the links in the inbox.');
+    askDesk + addIdea + addNote);
+  if (!ranked.length) return gettingStarted();
   let index = ranked.findIndex(row => row.id === selected);
   if (index < 0) index = 0;
   selected = ranked[index].id;
   const valueMode = app.mode === 'value';
   return head + `<div class="spread">
-    <section class="ranking">
-      <div class="row tools"><h2>Priorities</h2>
-        <div class="toggle" role="group" aria-label="Rank by">
-          <button data-action="mode" data-id="value" aria-pressed="${valueMode}">Value / day</button>
-          <button data-action="mode" data-id="reach" aria-pressed="${!valueMode}">Reach</button>
-        </div>
-      </div>
+    <section class="ranking" tabindex="-1">
+      <div class="row tools"><h2>Priorities</h2>${rankSwitch()}</div>
       <p class="insight">${summary(ranked)}</p>
       <ol class="ranks">${ranked.map((idea, i) => `<li>
         <button data-action="select" data-id="${esc(idea.id)}" aria-pressed="${index === i}">
@@ -232,20 +246,24 @@ function choice(id, name, current) {
   return `<option value="${esc(id)}" ${id === current ? 'selected' : ''}>${esc(name)}</option>`;
 }
 
-function reviewCard(note, predict) {
+function reviewCard(note, predict, hasExamples) {
   const previous = note.parked ? 'park' : note.idea;
-  const match = previous ? null : predict(note.text);
-  const suggested = match && Desk.suggest(match, app.cutoff);
+  const match = previous ? null : predict(note.text, threshold());
+  const suggested = match?.suggested;
   const status = note.idea ? `Linked to ${esc(ideaName(note.idea))}` : note.parked ? 'Set aside' :
     suggested ? `Suggested: <b>${esc(ideaName(suggested))}</b>` : 'No suggestion · Review manually';
-  const explain = previous ? '' : match.note ?
+  const explain = previous ? '' : match.hold ? `<p class="caption">${esc(match.hold)}. Review manually to change it.</p>` : match.note ?
     `<details><summary>Why? ${esc(Desk.similarity(match.score))} similarity</summary>
       <p>Closest: ${esc(ideaName(match.note.idea))}. Shared words: ${esc(match.shared.join(', '))}.
       ${suggested ? '' : 'Below the cutoff.'}</p>${quote(match.note)}</details>` :
-    '<p class="caption">No words in common with a linked note.</p>';
+    hasExamples ? '<p class="caption">No words in common with a linked note.</p>' :
+      '<p class="caption">Confirm the first example to start getting suggestions.</p>';
   return `<article class="review">
-    <div>${quote(note)}<div class="row"><div class="status">${status}</div>
-      <button class="link" data-action="note" data-id="${note.id}" aria-label="Edit note ${note.id}">Edit note</button></div>${explain}</div>
+    <div>${previous ? '' : `<label class="check pick-note"><input class="pick" type="checkbox" value="${note.id}">Select note ${note.id}</label>`}
+      ${quote(note)}<div class="row"><div class="status">${status}</div>
+      <button class="link" data-action="note" data-id="${note.id}" aria-label="Edit note ${note.id}">Edit note</button></div>
+      ${explain}${historyFor(note)}</div>
+    <div>
     <form data-form="link" data-id="${note.id}">
       <label>Route note ${note.id}
         <select name="target" required>
@@ -255,27 +273,34 @@ function reviewCard(note, predict) {
           ${previous ? choice('open', 'Return to inbox', previous) : ''}
         </select>
       </label><button class="secondary">${previous ? 'Update' : 'Confirm'}</button>
-    </form>
+    </form>${previous ? '' : `<button class="link" data-action="from-note" data-id="${note.id}">Create idea from this note →</button>`}</div>
   </article>`;
 }
 
 function review() {
+  const linked = board().notes.filter(note => note.idea);
   const groups = [
     ['open', 'Pending', inbox()],
-    ['linked', 'Linked', board().notes.filter(note => note.idea)],
+    ['linked', 'Linked', linked],
     ['park', 'Set aside', board().notes.filter(note => note.parked)]
   ];
   const rows = groups.find(group => group[0] === filter)[2];
-  const predict = Desk.train(board().notes);
+  const predict = Insights.reviewer(board().notes);
   return intro('Feedback inbox', 'Only confirmed links count toward priority. The classifier learns from those links.',
-    addIdea + '<button class="secondary" data-action="import">Import notes</button>' + addNote) +
+    addIdea + importNotes + '<button class="secondary" data-action="note">+ Add feedback</button>') +
+    (filter === 'open' ? themeStrip() : '') +
     `<section class="paper">
       <div class="row tools">
         <div class="toggle" role="group" aria-label="Show notes">${groups.map(([id, text, list]) =>
           `<button data-action="filter" data-id="${id}" aria-pressed="${filter === id}">${text} ${list.length}</button>`).join('')}</div>
-        <a href="#evaluation">Similarity cutoff: ${pct(app.cutoff)} →</a>
+        <button class="link" data-action="review-lab">Similarity cutoff: ${pct(threshold())} →</button>
       </div>
-      ${rows.length ? rows.map(note => reviewCard(note, predict)).join('') :
+      ${filter === 'open' && rows.length ? `<div class="row tools batch-tools">
+        <label class="check"><input id="select-all" type="checkbox">Select all pending</label>
+        <span class="caption" id="batch-count" role="status">0 selected</span>
+        <button class="secondary" data-action="batch-review" id="review-batch" disabled>Review selected</button>
+      </div>` : ''}
+      ${rows.length ? rows.map(note => reviewCard(note, predict, linked.length > 0)).join('') :
         empty(filter === 'open' ? 'No notes waiting' : 'No notes here yet',
           'Review a new comment or revisit your priorities.', '<a href="#backlog">See backlog →</a>')}
     </section>`;
@@ -284,14 +309,16 @@ function review() {
 const benchmark = Desk.train(demo.notes);
 
 function laboratory() {
+  labMode ??= app.active === 'own' ? 'reviews' : 'sample';
+  if (labMode === 'reviews') return reviewLab();
   return intro('When should the model stay quiet?',
-    'Compare cutoffs on 18 tuning examples. The classifier trains on 22 different notes. This is not a blind test.') +
+    'Compare cutoffs on 18 tuning examples. The classifier trains on 22 different notes. This is not a blind test.', labSwitch()) +
     `<section class="paper lab">
       <div class="cutoff">
         <div class="row"><label for="cutoff">Minimum similarity</label><output for="cutoff" id="cutoff-label"></output></div>
         <input type="range" id="cutoff" min="0" max="100" step="1" value="${Math.round(100 * app.cutoff)}">
         <div class="row caption"><span>Suggest more</span><span>Review more</span></div>
-        <p>Try 30% and 35%. This changes the cutoff in both inboxes. It never changes a confirmed link.</p>
+        <p>Try 30% and 35%. ${app.active === 'sample' ? 'This changes Kiln Club suggestions only.' : 'Preview only. Your own suggestions are unchanged.'}</p>
       </div>
       <div id="metrics" aria-live="polite"></div>
     </section>
@@ -328,8 +355,11 @@ function evaluateLab(cutoff = app.cutoff) {
 }
 
 function decisions() {
-  return intro('Decision log', 'Each entry keeps the evidence, estimates and next measure from the moment you made the call.') +
-    (board().decisions.map((item, i) => `<article class="paper logged">
+  const ranks = { value: Desk.rank(board()), reach: Desk.rank(board(), 'reach') };
+  return intro('Decision log', 'Compare results with the original bet. Estimates and quotes stay as they were when you made the call.', askDesk) +
+    (board().decisions.map((item, i) => {
+      const change = FollowUp.signal(item, ranks[item.mode]);
+      return `<article class="paper logged">
       <div class="row"><span class="eyebrow">${item.date.slice(0, 10)} UTC / ${esc(item.call)}</span>
         <div class="actions"><button class="link danger" data-action="remove-decision" data-id="${i}">Delete</button>
         <button class="link" data-action="download" data-id="${i}">Download brief ↓</button></div></div>
@@ -337,23 +367,45 @@ function decisions() {
       <p><b>Measure next:</b> ${esc(item.measure)}</p>
       <p class="caption">Rank ${item.rank} · ${Desk.formula(item)} = ${score(item.score)}</p>
       ${item.alternative ? `<p class="caption">Best other option: ${esc(item.alternative.title)} (${score(item.alternative.score)})</p>` : ''}
+      ${change ? `<p class="delta"><b>Since this decision:</b> ${esc(change)}</p>` : ''}
+      ${planSummary(item, i)}
+      ${board().ideas.some(idea => idea.id === item.id) ? `<button class="link" data-action="inspect" data-id="${esc(item.id)}">Revisit in backlog →</button>` : ''}
       <details><summary>${count(item.evidence.length, 'source note')}</summary>${item.evidence.map(quote).join('')}</details>
-    </article>`).join('') || empty('No decisions recorded',
+    </article>`;
+    }).join('') || empty('No decisions recorded',
       'Pick an idea in the backlog, then record what you chose and why.', '<a href="#backlog">Open backlog →</a>'));
 }
 
 function render() {
-  const pages = { backlog, inbox: review, evaluation: laboratory, decisions };
+  const pages = { welcome, today, backlog, inbox: review, evaluation: laboratory, decisions };
   const hash = location.hash.slice(1);
-  view = Object.hasOwn(pages, hash) ? hash : 'backlog';
+  const next = Object.hasOwn(pages, hash) ? hash : app.started === false ? 'welcome' : 'today';
+  if (next === 'inbox' && view !== 'inbox') filter = 'open';
+  view = next;
+  if (view !== 'evaluation') labMode = undefined;
+  if (!['backlog', 'inbox', 'decisions'].includes(view) || app.active !== 'sample') tour = 0;
+  shownDay = FollowUp.currentDate();
+  document.body.dataset.page = view;
   document.querySelectorAll('nav a').forEach(link => {
     if (link.hash === '#' + view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
+  $('.resume').hidden = app.started === false;
+  $('.resume').textContent = 'Resume ' + board().name + ' →';
   $('#pending').textContent = inbox().length || '';
   $('#workspace').textContent = board().name + ' ▾';
-  main.innerHTML = pages[view]();
-  if (view === 'evaluation') evaluateLab();
+  const previous = renderedInbox;
+  const drafts = view === 'inbox' && previous?.name === board().name ?
+    main.querySelectorAll('select[data-edited], .pick:checked') : [];
+  renderedInbox = view === 'inbox' ? board() : undefined;
+  main.innerHTML = tourGuide() + pages[view]();
+  if (drafts.length) restoreRoutes(previous, drafts);
+  if (view === 'evaluation' && labMode === 'sample') evaluateLab();
+  if (view === 'evaluation' && labMode === 'reviews') previewReviews(threshold());
+  if (view === 'inbox' && startImport) {
+    startImport = false;
+    importDialog();
+  }
 }
 
 function workspaceDialog() {
@@ -400,9 +452,14 @@ function recordDialog() {
     <form data-form="record" data-id="${esc(idea.id)}" data-mode="${app.mode}">
       <label>Decision<select name="call">${Workspace.calls.map(call => choice(call, call)).join('')}</select></label>
       <label>Why this over the alternatives?<textarea name="reason" maxlength="500" rows="4" required></textarea></label>
-      <p class="hint">Saves the score, outcome measure and linked quotes as they are now. The ranking stays editable.</p>
+      <label class="check"><input type="checkbox" id="track"> Set a target and schedule a review</label>
+      <fieldset id="plan" hidden disabled><legend>${esc(idea.measure)}</legend>${planFields()}</fieldset>
+      <p class="hint">Keep a snapshot of today’s score and linked quotes. You can add a review plan later.</p>
       <button class="primary">Save decision</button>
     </form>`);
+  $('#track').onchange = event => {
+    $('#plan').hidden = $('#plan').disabled = !event.target.checked;
+  };
 }
 
 function quote(note) {
@@ -411,13 +468,18 @@ function quote(note) {
 }
 
 function detail(idea, index) {
+  const { item: latest, result, resultPlan } = FollowUp.latestByIdea(board().decisions).get(idea.id) || {};
   return `<div class="feature">
-    <div class="row"><span class="eyebrow">Rank ${String(index + 1).padStart(2, '0')} / ${app.mode === 'value' ? 'Value per day' : 'Reach'}</span>
+    <div class="row"><span class="eyebrow">Rank ${String(index + 1).padStart(2, '0')}<span class="mode-name"> / ${app.mode === 'value' ? 'Value per day' : 'Reach'}</span></span>
+      ${rankSwitch()}
       <button class="link" data-action="idea" data-id="${esc(idea.id)}">Edit inputs</button></div>
     <h2>${esc(idea.title)}</h2>
     <p class="math">${Desk.formula({ ...idea, mode: app.mode })} = <b>${score(idea.score)}</b></p>
     <h3>Measure next</h3><p>${esc(idea.measure)}</p>
-    <button class="accent" data-action="record" ${idea.reach ? '' : 'disabled'}>Record decision →</button>
+    ${latest ? `<h3>Last call · ${latest.call}</h3><p>${result ?
+      esc(result.action + ' · ' + FollowUp.compare(resultPlan, result.actual).delta + '. ' + result.lesson) : esc(latest.reason)}</p>` : ''}
+    <div class="actions"><button class="accent" data-action="record" ${idea.reach ? '' : 'disabled'}>Record decision →</button>
+      <button class="compare-link" data-action="compare">Compare all ↓</button></div>
   </div>
   <div class="quotes">
     <div class="row"><h3>Evidence</h3><span class="caption">${count(idea.evidence.length, 'note')} · ${count(idea.reach, 'member')}</span></div>
@@ -497,20 +559,34 @@ function importDialog(raw = '') {
     let rows;
     try { rows = feedbackRows(draft, Workspace); }
     catch (error) { reportError(error.message); return; }
-    const total = count(rows.length, 'note');
-    confirmDialog('Review feedback', `<p>Add ${total} to <b>${esc(board().name)}</b>? No ideas will be linked automatically.</p>
-      <ol class="preview" tabindex="0" aria-label="Notes to import">${rows.map(row =>
-        `<li><b>${esc(row.person)} · ${esc(row.source)}</b><p>${esc(row.text)}</p></li>`).join('')}</ol>`,
-    'Add ' + total, async () => {
+    const repeats = Insights.duplicates(board().notes, rows);
+    const duplicateCount = repeats.filter(Boolean).length;
+    const chosen = () => rows.filter((row, i) => !repeats[i] || !$('#dedupe')?.checked);
+    confirmDialog('Review feedback', `<p>Import into <b>${esc(board().name)}</b>. No ideas will be linked automatically.</p>
+      ${duplicateCount ? `<label class="check"><input id="dedupe" type="checkbox" checked>
+        Skip ${count(duplicateCount, 'possible duplicate')} (same member and wording)</label>` : ''}
+      <ol class="preview batch" tabindex="0" aria-label="Notes to import">${rows.map((row, i) =>
+        `<li><b>${esc(row.person)} · ${esc(row.source)}${repeats[i] ? ' · Possible duplicate' : ''}</b><p>${esc(row.text)}</p></li>`).join('')}</ol>`,
+    'Add ' + count(rows.length, 'note'), async () => {
+      const accepted = chosen();
+      if (!accepted.length) return;
       if (!await save((project, previous) => {
         requireCurrent(previous, project);
-        Workspace.addNotes(project, rows);
+        Workspace.addNotes(project, accepted);
       })) return;
       filter = 'open';
       modal.close();
-      flash('Added ' + total + ' for review.');
+      flash('Added ' + count(accepted.length, 'note') + ' for review.');
       go('inbox');
     }, () => importDialog(draft));
+    if (duplicateCount) {
+      const update = () => {
+        $('#confirm').textContent = 'Add ' + count(chosen().length, 'note');
+        $('#confirm').disabled = !chosen().length;
+      };
+      $('#dedupe').onchange = update;
+      update();
+    }
   };
 }
 
@@ -571,16 +647,49 @@ function go(page) {
   }
 }
 
-async function switchBoard(name) {
+async function switchBoard(name, start = false) {
   if (!await preference('active', name)) return;
   selected = undefined;
   filter = 'open';
+  tour = start && name === 'sample' ? 1 : 0;
+  startImport = start && name === 'own' && !board().notes.length && !board().ideas.length;
+  if (tour) app.mode = 'value';
   modal.close();
-  go('backlog');
+  go(tour ? 'backlog' : startImport ? 'inbox' : 'today');
 }
 
 async function act(action, id) {
   switch (action) {
+    case 'start': await switchBoard(id, true); break;
+    case 'tour':
+      tour = Number(id);
+      go(tour === 2 ? 'inbox' : tour === 3 ? 'backlog' : view);
+      break;
+    case 'ask': assistantDialog(id || selected); break;
+    case 'open-inbox':
+      modal.close();
+      filter = 'open';
+      go('inbox');
+      break;
+    case 'theme': themeDialog(Number(id)); break;
+    case 'from-note': themeDialog(null, Number(id)); break;
+    case 'discover': discoverDialog(); break;
+    case 'batch-review': batchDialog(); break;
+    case 'review-lab':
+      labMode = 'reviews';
+      go('evaluation');
+      break;
+    case 'lab-set':
+      labMode = id;
+      render();
+      $('[data-action=lab-set][aria-pressed=true]').focus({ preventScroll: true });
+      break;
+    case 'apply-cutoff': applyCutoff(); break;
+    case 'inspect':
+      selected = id;
+      modal.close();
+      go('backlog');
+      break;
     case 'close': modal.close(); break;
     case 'workspace': workspaceDialog(); break;
     case 'switch': await switchBoard(app.active === 'sample' ? 'own' : 'sample'); break;
@@ -594,11 +703,17 @@ async function act(action, id) {
     case 'idea': ideaDialog(id); break;
     case 'note': feedbackDialog(id); break;
     case 'record': recordDialog(); break;
+    case 'plan': planDialog(Number(id)); break;
+    case 'result': resultDialog(Number(id)); break;
     case 'download': {
       const item = board().decisions[Number(id)];
-      download('decision-' + item.date.replace(/\D/g, '') + '.md', Desk.brief(item), 'text/markdown');
+      download('decision-' + item.date.replace(/\D/g, '') + '.md', FollowUp.brief(item), 'text/markdown');
       break;
     }
+    case 'compare':
+      $('.ranking').focus();
+      $('.ranking').scrollIntoView({ block: 'start' });
+      break;
     case 'select':
       selected = id;
       render();
@@ -609,7 +724,8 @@ async function act(action, id) {
       if (!await preference('mode', id) || view !== 'backlog') return;
       selected = undefined;
       render();
-      $('.toggle [aria-pressed=true]')?.focus({ preventScroll: true });
+      const panel = matchMedia('(max-width: 820px)').matches ? '#evidence' : '.ranking';
+      $(panel + ' .toggle [aria-pressed=true]')?.focus({ preventScroll: true });
       break;
     case 'filter':
       filter = id;
@@ -649,21 +765,28 @@ document.addEventListener('click', event => {
 document.addEventListener('input', event => {
   if (event.target.id === 'cutoff') {
     evaluateLab(Number(event.target.value) / 100);
+  } else if (event.target.id === 'trial') {
+    previewReviews(Number(event.target.value) / 100);
   } else if (event.target.form) event.target.setCustomValidity('');
 });
 
 document.addEventListener('change', async event => {
+  if (event.target.id === 'select-all') {
+    main.querySelectorAll('.pick').forEach(box => { box.checked = event.target.checked; });
+    selectBatch();
+  }
+  if (event.target.matches('.pick')) selectBatch();
   if (event.target.name === 'target') event.target.dataset.edited = 'true';
-  if (event.target.id === 'cutoff') {
+  if (event.target.id === 'cutoff' && app.active === 'sample') {
     const cutoff = Number(event.target.value) / 100;
-    if (!await preference('cutoff', cutoff) && !writing && view === 'evaluation') {
+    if (!await preference('cutoff', cutoff) && !writing && view === 'evaluation' && labMode === 'sample') {
       $('#cutoff').value = Math.round(app.cutoff * 100);
       evaluateLab();
     }
   }
   if (event.target.id === 'outcome') {
     labFilter = event.target.value;
-    evaluateLab();
+    evaluateLab(Number($('#cutoff').value) / 100);
   }
 });
 
@@ -672,7 +795,10 @@ document.addEventListener('submit', async event => {
   const form = event.target;
   const { id } = form.dataset;
   const data = new FormData(form);
+  const included = data.getAll('include').map(Number);
+  data.delete('include');
   for (const [name, value] of data.entries()) {
+    if (form.dataset.form === 'result' && name === 'due' && !value) continue;
     if (!value.trim()) {
       const input = form.elements.namedItem(name);
       input.setCustomValidity('Enter more than spaces.');
@@ -683,11 +809,19 @@ document.addEventListener('submit', async event => {
   }
   const kind = form.dataset.form;
   const active = app.active;
-  const destination = kind === 'record' ? 'decisions' : kind === 'note' ? 'inbox' : view;
+  const cutoff = threshold();
+  const destination = ['record', 'plan', 'result'].includes(kind) ? 'decisions' : kind === 'note' ? 'inbox' :
+    kind === 'theme' ? 'backlog' : view;
   let message;
   let nextSelection = selected;
-  const saved = await save((project, previous) => {
-    if (kind === 'idea') {
+  const saved = await save((project, previous, state) => {
+    if (kind === 'theme') {
+      requireCurrent(previous, project);
+      requireCurrent(cutoff, state[cutoffKey()]);
+      if (!included.length) throw new DeskError('Choose at least one note.');
+      nextSelection = data.get('destination');
+    }
+    if (kind === 'idea' || (kind === 'theme' && nextSelection === 'new')) {
       const title = data.get('title');
       if (project.ideas.some(item => item.id !== id && item.title.toLowerCase() === title.toLowerCase())) {
         throw new DeskError('That idea already exists.');
@@ -702,6 +836,15 @@ document.addEventListener('submit', async event => {
         project.ideas.push({ id: nextSelection, ...inputs });
       }
       message = id ? 'Inputs saved.' : 'Idea added. Link feedback in the inbox.';
+    }
+    if (kind === 'theme') {
+      const predict = Insights.reviewer(previous.notes);
+      for (const noteId of included) {
+        const note = project.notes.find(row => row.id === noteId);
+        if (!note || !Insights.pending(note)) throw new DeskError('These notes have changed. Review the group again.');
+        Insights.route(note, nextSelection, predict(note.text, cutoff), cutoff);
+      }
+      message = count(included.length, 'note') + ' linked. Review your estimates.';
     } else if (kind === 'note') {
       const inputs = Object.fromEntries(data);
       if (id) {
@@ -709,6 +852,7 @@ document.addEventListener('submit', async event => {
         requireCurrent(previous.notes.find(item => item.id === Number(id)), note);
         if (Object.entries(inputs).some(([key, value]) => note[key] !== value)) {
           Object.assign(note, inputs, { idea: null, parked: false });
+          delete note.reviews;
           message = 'Note updated. Review it in Pending.';
         }
       } else {
@@ -721,15 +865,32 @@ document.addEventListener('submit', async event => {
       const target = data.get('target');
       const idea = project.ideas.find(idea => idea.id === target);
       requireCurrent(previous.ideas.find(idea => idea.id === target), idea);
-      note.parked = target === 'park';
-      note.idea = idea?.id || null;
+      const match = Insights.pending(note) ? Insights.reviewer(previous.notes)(note.text, cutoff) : null;
+      Insights.route(note, target, match, cutoff);
       nextSelection = note.idea;
       message = idea ? 'Linked to ' + idea.title : note.parked ? 'Note set aside.' : 'Returned to the inbox.';
     } else if (kind === 'record') {
       requireCurrent(previous.ideas, project.ideas);
       requireCurrent(previous.notes.filter(note => note.idea), project.notes.filter(note => note.idea));
       nextSelection = id;
-      project.decisions.unshift(Desk.record(project, id, form.dataset.mode, data.get('call'), data.get('reason'), active === 'sample'));
+      const item = Desk.record(project, id, form.dataset.mode, data.get('call'), data.get('reason'), active === 'sample');
+      if (data.has('target')) item.plan = makePlan(data);
+      for (const quote of item.evidence) delete quote.reviews;
+      project.decisions.unshift(item);
+    } else if (kind === 'plan' || kind === 'result') {
+      const item = project.decisions[id];
+      requireCurrent(previous.decisions[id], item);
+      if (!item.plan) item.plan = makePlan(data);
+      else {
+        item.plan.phase = data.get('phase');
+        item.plan.due = data.get('due') || null;
+        if (kind === 'result') {
+          const now = new Date();
+          item.plan.results.push({ date: FollowUp.currentDate(now), at: now.toISOString(), actual: Number(data.get('actual')), phase: item.plan.phase,
+            action: data.get('action'), lesson: data.get('lesson') });
+        } else item.plan.owner = data.get('owner');
+      }
+      message = kind === 'plan' ? 'Review scheduled on Today.' : 'Outcome recorded. Original decision preserved.';
     }
   });
   if (!saved) return;
@@ -748,10 +909,17 @@ document.addEventListener('submit', async event => {
 });
 
 window.addEventListener('hashchange', () => {
+  switchVersion++;
   if (modal.open) modal.close();
   render();
-  main.focus({ preventScroll: true });
+  if (!modal.open) main.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 });
 
+function refreshDay() {
+  if (!modal.open && !document.hidden && shownDay !== FollowUp.currentDate() && ['today', 'decisions'].includes(view)) render();
+}
+document.addEventListener('visibilitychange', refreshDay);
+modal.addEventListener('close', refreshDay);
+setInterval(refreshDay, 60_000);
 render();
