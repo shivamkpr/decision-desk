@@ -139,3 +139,28 @@ test('reviews tolerate unrelated task updates but not changed evidence, destinat
   latest.notes.at(-1).text = 'Changed interview';
   assert.throws(() => requireReviewInputs(original, latest, 0.3, 0.3), /Another tab/);
 });
+
+test('only one tab claims a daily reminder, using the latest work on the opted-in desk', async () => {
+  const { first, second, open, storage } = tabs();
+  const at = new Date(2026, 2, 9, 9, 0);
+  const task = { title: 'Pickup', owner: 'Me', status: 'Open', due: '2026-03-09' };
+  await first.write(state => {
+    Workspace.putTask(state.sample, null, task);
+    Workspace.putTask(state.own, null, task);
+    state.reminders = { sample: { time: '09:00' } };
+  });
+  const original = storage.getItem(first.key);
+  assert.ok(!(await first.claimReminder('sample', new Date(at - 60000))).day);
+  assert.ok(!(await first.claimReminder('own', at)).day);
+  assert.equal(storage.getItem(first.key), original);
+  const claims = await Promise.all([first.claimReminder('sample', at), second.claimReminder('sample', at)]);
+  assert.equal(claims.filter(claim => claim.day).length, 1);
+  assert.ok(!(await open().claimReminder('sample', at)).day);
+  const tomorrow = new Date(2026, 2, 10, 12, 0);
+  await second.write(({ sample }) => Workspace.putTask(sample, sample.tasks[0].id, { ...task, status: 'Done' }));
+  assert.ok(!(await first.claimReminder('sample', tomorrow)).day);
+  await second.write(({ sample }) => Workspace.putTask(sample, sample.tasks[0].id, task));
+  assert.deepEqual((await first.claimReminder('sample', tomorrow)).day.tasks, [task.title]);
+  await second.write(state => { state.reminders.sample.time = null; });
+  assert.ok(!(await first.claimReminder('sample', new Date(2026, 2, 11, 9))).day);
+});

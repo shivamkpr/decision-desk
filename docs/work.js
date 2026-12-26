@@ -100,7 +100,7 @@ function taskDialog(id, index) {
       ${board().decisions.map((item, i) => choice(i, item.call + ': ' + item.title + ' · ' + item.date.slice(0, 10) + ' · ' + item.reason,
         selectedIndex)).join('')}
     </select></label>
-    <p class="hint">Owners are labels on this desk. No notifications are sent.</p>
+    <p class="hint">Owners are labels, not accounts. Turn on local alerts in Today → Reminders.</p>
     <div class="row"><button class="primary">${task ? 'Save task' : 'Add task'}</button>
       ${task ? `<button type="button" class="link danger" data-action="remove-task" data-id="${task.id}">Delete task</button>` : ''}</div>
   </form>`);
@@ -152,6 +152,137 @@ function dayDialog() {
       status.textContent = 'Copied to clipboard.';
     } catch {
       status.textContent = 'Clipboard unavailable. Select the text above or download the brief.';
+    }
+  };
+}
+
+function notificationAccess() {
+  return window.isSecureContext && typeof window.Notification?.requestPermission === 'function'
+    ? Notification.permission : 'unsupported';
+}
+
+async function checkReminders() {
+  const desk = app.active;
+  const setting = app.reminders?.[desk];
+  const now = new Date();
+  if (!Reminders.ready(setting, now) || notificationAccess() !== 'granted') return;
+  let day;
+  try {
+    const claim = await store.claimReminder(desk, now);
+    day = claim.day;
+    if (app.reminders?.[desk] === setting) app.reminders[desk] = claim.setting;
+  } catch {
+    flash('Could not check reminders. Open Today to see what is due.');
+    return;
+  }
+  if (!day) return;
+  const title = desk === 'sample' ? 'Decision Desk · Kiln Club demo' : 'Decision Desk · My desk';
+  const body = Reminders.summary(day);
+  const fallback = () => flash(title + ': ' + body + '. Browser alert unavailable.');
+  try {
+    const notice = new Notification(title, { body, tag: 'decision-desk-' + desk + '-' + day.date });
+    notice.onerror = fallback;
+    notice.onclick = () => {
+      notice.close();
+      window.focus();
+      if (modal.open || writing || app.active !== desk) return;
+      taskOwner = '';
+      taskView = 'open';
+      go('today');
+    };
+  } catch {
+    fallback();
+  }
+}
+
+function reminderDialog() {
+  const desk = app.active;
+  const project = board();
+  const saved = app.reminders?.[desk]?.time;
+  const access = notificationAccess();
+  const blocked = access === 'denied' || access === 'unsupported';
+  const enabled = Reminders.validTime(saved) && access === 'granted';
+  const status = access === 'denied' ? 'Notifications blocked. Allow them in site settings or use the calendar.' :
+    access === 'unsupported' ? 'Browser alerts unavailable. Use the calendar instead.' :
+    enabled ? 'On at ' + saved + ' in this browser.' : 'Off. Only this browser will be notified.';
+  show('Reminders', `<p class="note">${esc(project.name)}${desk === 'sample' ? ' (demo)' : ''} · All owners. Due and overdue tasks, outcome reviews and blockers older than three days.</p>
+    <label>Remind me at (local time)<input id="reminder-time" type="time" required value="${Reminders.validTime(saved) ? saved : '09:00'}"></label>
+    <section class="manage">
+      <h3>While this desk is open</h3>
+      <p>${status}</p>
+      <p class="note">One alert per day if work needs attention. Counts only. If the tab is asleep, it catches up when you return that day.</p>
+      <div class="actions">
+        <button class="primary" id="enable-alert" ${blocked ? 'disabled' : ''}>${enabled ? 'Save time' : 'Turn on browser alerts'}</button>
+        ${saved ? '<button class="secondary" id="disable-alert">Turn off</button>' : ''}
+      </div>
+    </section>
+    <section class="manage">
+      <h3>When the desk is closed</h3>
+      <p id="calendar-preview" role="status"></p>
+      <label class="check"><input id="calendar-titles" type="checkbox">Include task and decision titles</label>
+      <p class="note">Import this snapshot into your calendar and check its alerts. Later changes won’t sync.</p>
+      <button class="secondary" id="download-calendar">Download calendar (.ics) ↓</button>
+    </section>`);
+  const time = $('#reminder-time');
+  const enable = $('#enable-alert');
+  const disable = $('#disable-alert');
+  const exportButton = $('#download-calendar');
+  const preview = $('#calendar-preview');
+  let days;
+  function update() {
+    const valid = Reminders.validTime(time.value);
+    days = valid ? Reminders.calendarDays(project, time.value, new Date()) : [];
+    enable.disabled = blocked || !valid || (enabled && saved === time.value);
+    exportButton.disabled = !days.length;
+    preview.textContent = !valid ? 'Choose a time in hours and minutes.' : !days.length ?
+      'No open tasks or scheduled reviews yet.' :
+      count(days.length, 'reminder') + ' · First: ' + shortDate(days[0].date) + ' at ' + time.value + ' · ' + Reminders.summary(days[0]);
+  }
+  time.oninput = update;
+  update();
+
+  async function configure(value) {
+    if (value && notificationAccess() !== 'granted') {
+      enable.disabled = true;
+      let permission;
+      try { permission = await Notification.requestPermission(); } catch { permission = 'unsupported'; }
+      if (!modal.open || !enable.isConnected || desk !== app.active) return;
+      if (permission !== 'granted') {
+        enable.disabled = permission !== 'default';
+        reportError('Browser alerts were not enabled. Allow notifications in site settings or use the calendar file.');
+        return;
+      }
+    }
+    if (!await save((_, previous, state) => {
+      state.reminders ??= {};
+      const latest = state.reminders[desk];
+      requireCurrent(saved, latest?.time);
+      state.reminders[desk] = { time: value, last: latest?.last };
+    })) {
+      update();
+      return;
+    }
+    modal.close();
+    flash(value ? 'Browser reminders on at ' + value + ' for ' + project.name + '.' : 'Browser reminders off for ' + project.name + '.');
+  }
+  enable.onclick = () => configure(time.value);
+  if (disable) disable.onclick = () => configure(null);
+  exportButton.onclick = () => {
+    try {
+      const now = new Date();
+      const current = Reminders.calendarDays(project, time.value, now);
+      if (current[0]?.date !== days[0]?.date) {
+        update();
+        reportError('That time has passed. Check the new first reminder, then download again.');
+        return;
+      }
+      const latest = store.read()[desk];
+      requireCurrent(days, Reminders.calendarDays(latest, time.value, now));
+      const body = Reminders.calendar(latest.name, days, time.value, $('#calendar-titles').checked, now);
+      modal.querySelector('[role=alert]')?.remove();
+      download('decision-desk-' + desk + '.ics', body, 'text/calendar;charset=utf-8');
+    } catch {
+      reportError('Could not export the current schedule. Close and reopen Reminders to refresh it.');
     }
   };
 }

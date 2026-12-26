@@ -6,6 +6,7 @@ const { sampleStudio } = require('../docs/sample.js');
 const Workspace = require('../docs/workspace.js');
 const Desk = require('../docs/engine.js');
 const FollowUp = require('../docs/followup.js');
+const Reminders = require('../docs/reminders.js');
 const Insights = require('../docs/insights.js');
 
 const today = '2026-03-09';
@@ -90,6 +91,54 @@ test('legacy restores clear newer tasks, keep the ID watermark and reject broken
   Workspace.replace(board, Workspace.restore(old, board.name));
   assert.equal(FollowUp.workload(board.tasks).open.length, 0);
   assert.ok(Workspace.putTask(board, null, inputs).id > task.id);
+});
+
+test('reminders group outstanding work and flag old blockers once without moving deadlines', () => {
+  const board = sampleStudio();
+  const add = (title, due, since) => Workspace.putTask(board, null,
+    { ...inputs, title, due, status: 'Blocked', blocker: 'No reply' }, null, since);
+  add('Due and blocked', '2026-03-07', '2026-03-05');
+  add('Future deadline', '2026-03-13', '2026-03-06');
+  Workspace.putTask(board, null, inputs);
+  Workspace.putTask(board, null, { ...inputs, title: 'Done', status: 'Done' });
+  board.decisions.push({ title: 'Open check', plan: { due: today } },
+    { title: 'Closed check', plan: { due: null } }, { title: 'No plan' });
+  const before = structuredClone(board);
+  const now = new Date(2026, 2, 9, 8, 59);
+  const first = Reminders.due(board, now);
+  assert.deepEqual(first, { date: today, tasks: ['Check occupancy'], reviews: ['Open check'], standups: ['Due and blocked'] });
+  const days = Reminders.calendarDays(board, '09:00', now);
+  assert.deepEqual(days.map(day => day.date), [today, '2026-03-10', '2026-03-13']);
+  assert.deepEqual(days[1].standups, ['Future deadline']);
+  assert.deepEqual(days[2].tasks, ['Future deadline']);
+  const rolled = Reminders.calendarDays(board, '08:59', now);
+  assert.deepEqual(rolled.map(day => day.date), ['2026-03-10', '2026-03-13']);
+  assert.equal(rolled[0].standups.length, 2);
+  assert.deepEqual(board, before);
+});
+
+test('calendar files use local slots, UTC stamps and private summaries; titles are opt-in and folded by byte', () => {
+  const now = new Date(2026, 11, 31, 22);
+  const task = { ...inputs, title: 'Clay, glaze; A\\B ' + '雪'.repeat(30), due: '2026-12-31' };
+  const board = { name: 'My desk', tasks: [task], decisions: [
+    { title: 'Decision', reason: 'Internal rationale', plan: { due: '2027-01-01' }, evidence: [{ text: 'Member quote' }] }
+  ] };
+  const days = Reminders.calendarDays(board, '08:05', now);
+  const file = Reminders.calendar(board.name, days, '08:05', false, now);
+  assert.match(file, /DTSTART:20270101T080500\r\n/);
+  assert.ok(file.includes('DTSTAMP:' + now.toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z'));
+  assert.equal(file.match(/BEGIN:VEVENT/g).length, 1);
+  assert.match(file, /BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:PT0S/);
+  assert.match(file, /1 task · 1 review/);
+  assert.doesNotMatch(file, /Clay|Member quote|rationale|Sam|ATTENDEE/);
+  const detailed = Reminders.calendar(board.name, days, '08:05', true, now);
+  assert.ok(detailed.split('\r\n').every(line => Buffer.byteLength(line) <= 75));
+  const unfolded = detailed.replace(/\r\n /g, '');
+  assert.ok(unfolded.includes('Task: Clay\\, glaze\\; A\\\\B ' + '雪'.repeat(30)));
+  assert.ok(unfolded.includes('\\nReview: Decision'));
+  assert.doesNotMatch(unfolded, /Member quote|rationale|Sam/);
+  assert.throws(() => Reminders.calendarDays(board, '24:00', now), /time/);
+  assert.throws(() => Reminders.calendar(board.name, [], '09:00'), /No tasks/);
 });
 
 test('inbox search combines source, normalized words, people and current idea titles', () => {

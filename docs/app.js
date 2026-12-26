@@ -616,9 +616,10 @@ function replaceDialog(replacement, reset = false) {
       <h3>Current desk</h3><p>${inventory(board())}</p>
       <h3>${reset ? 'After reset' : 'From backup'}</h3><p>${inventory(replacement)}</p>`,
     reset ? 'Discard changes' : 'Replace ' + name, async () => {
-      if (!await save((project, previous) => {
+      if (!await save((project, previous, state) => {
         requireCurrent(previous, project);
         Workspace.replace(project, replacement);
+        if (state.reminders) delete state.reminders[app.active];
       })) return;
       selected = undefined;
       filter = 'open';
@@ -705,6 +706,7 @@ async function act(action, id) {
       break;
     case 'toggle-task': await toggleTask(Number(id)); break;
     case 'day-brief': dayDialog(); break;
+    case 'reminders': reminderDialog(); break;
     case 'open-inbox':
       modal.close();
       filter = 'open';
@@ -1024,8 +1026,10 @@ window.addEventListener('hashchange', () => {
 
 function refreshDay() {
   if (!modal.open && !document.hidden && shownDay !== FollowUp.currentDate() && ['today', 'decisions'].includes(view)) render();
+  checkReminders();
 }
 document.addEventListener('visibilitychange', refreshDay);
+window.addEventListener('pageshow', checkReminders);
 modal.addEventListener('close', refreshDay);
 setInterval(refreshDay, 60_000);
 render();

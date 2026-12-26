@@ -76,7 +76,8 @@ function today() {
   const title = new Date().toLocaleDateString('en', { weekday: 'long' }) + ', ' + shortDate(shownDay);
   const caption = title + ' · ' + work.overdue.length + ' overdue · ' + count(due.length, 'review') + ' due · ' + work.finished.length + ' done today';
   return intro('Today', caption,
-    '<button class="secondary" data-action="day-brief">Day brief</button><button class="secondary" data-action="import">Import notes</button>' +
+    '<button class="secondary" data-action="day-brief">Day brief</button><button class="secondary" data-action="reminders">Reminders</button>' +
+    '<button class="secondary" data-action="import">Import notes</button>' +
     '<button class="primary" data-action="task" aria-keyshortcuts="Alt+N">+ Add task</button>') +
     `<div class="spread daily">
       ${taskPanel(project)}

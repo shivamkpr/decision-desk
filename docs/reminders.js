@@ -1,0 +1,104 @@
+'use strict';
+
+const Reminders = (() => {
+  const follow = typeof module !== 'undefined' ? require('./followup.js') : FollowUp;
+  const validTime = time => typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
+  const localTime = date => date.toTimeString().slice(0, 5);
+
+  function schedule(project, start) {
+    const days = new Map();
+    function add(due, kind, title) {
+      const date = due < start ? start : due;
+      if (!days.has(date)) days.set(date, { date, tasks: [], reviews: [], standups: [] });
+      days.get(date)[kind].push(title);
+    }
+    for (const task of project.tasks || []) {
+      if (task.status === 'Done') continue;
+      if (task.blockedSince) {
+        const flag = new Date(task.blockedSince + 'T00:00:00Z');
+        flag.setUTCDate(flag.getUTCDate() + 4);
+        const due = task.due < start ? start : task.due;
+        if (flag <= Date.parse(due)) {
+          const standup = flag.toISOString().slice(0, 10);
+          add(standup, 'standups', task.title);
+          if (standup === due || due === start) continue;
+        }
+      }
+      add(task.due, 'tasks', task.title);
+    }
+    for (const item of project.decisions) {
+      if (item.plan?.due) add(item.plan.due, 'reviews', item.title);
+    }
+    return [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  function summary(day) {
+    return [[day.tasks, 'task'], [day.reviews, 'review'], [day.standups, 'standup flag']]
+      .filter(([items]) => items.length)
+      .map(([items, label]) => items.length + ' ' + label + (items.length === 1 ? '' : 's')).join(' · ');
+  }
+
+  function ready(setting, now) {
+    return validTime(setting?.time) && localTime(now) >= setting.time && setting.last !== follow.currentDate(now);
+  }
+
+  function due(project, now) {
+    const today = follow.currentDate(now);
+    const first = schedule(project, today)[0];
+    return first?.date === today ? first : null;
+  }
+
+  function calendarDays(project, time, now) {
+    if (!validTime(time)) throw new Error('Choose a local time.');
+    const first = new Date(now);
+    if (localTime(now) >= time) first.setDate(first.getDate() + 1);
+    return schedule(project, follow.currentDate(first));
+  }
+
+  // iCalendar TEXT escaping precedes folding at 75 UTF-8 octets, including the continuation space.
+  function text(value) {
+    return value.replace(/([\\,;])/g, '\\$1').replace(/\r\n?|\n/g, '\\n');
+  }
+
+  function fold(line) {
+    let result = '', length = 0;
+    for (const char of line) {
+      const code = char.codePointAt(0);
+      const size = code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+      if (length + size > 75) {
+        result += '\r\n ';
+        length = 1;
+      }
+      result += char;
+      length += size;
+    }
+    return result;
+  }
+
+  function calendar(name, days, time, includeTitles = false, now = new Date()) {
+    if (!validTime(time)) throw new Error('Choose a local time.');
+    if (!days.length) throw new Error('No tasks or reviews scheduled.');
+    const demo = name === 'Kiln Club';
+    const stamp = now.toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Decision Desk//Reminders//EN'];
+    for (const day of days) {
+      const date = day.date.replace(/-/g, '');
+      const title = (demo ? 'Kiln Club (demo)' : 'Decision Desk') + ': ' + summary(day);
+      const details = ['Open Today in Decision Desk to check the latest work.'];
+      if (includeTitles) {
+        for (const task of day.tasks) details.push('Task: ' + task);
+        for (const review of day.reviews) details.push('Review: ' + review);
+        for (const task of day.standups) details.push('Raise at standup: ' + task);
+      }
+      lines.push('BEGIN:VEVENT', 'UID:decision-desk-' + (demo ? 'sample-' : 'own-') + date + '@shivamkpr.github.io',
+        'DTSTAMP:' + stamp, 'DTSTART:' + date + 'T' + time.replace(':', '') + '00', 'DURATION:PT5M',
+        'TRANSP:TRANSPARENT', 'CLASS:PRIVATE', 'SUMMARY:' + text(title), 'DESCRIPTION:' + text(details.join('\n')),
+        'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:PT0S', 'DESCRIPTION:' + text(title), 'END:VALARM', 'END:VEVENT');
+    }
+    return lines.concat('END:VCALENDAR', '').map(fold).join('\r\n');
+  }
+
+  return { validTime, summary, ready, due, calendarDays, calendar };
+})();
+
+if (typeof module !== 'undefined') module.exports = Reminders;

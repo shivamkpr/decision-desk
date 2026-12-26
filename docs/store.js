@@ -1,6 +1,7 @@
 'use strict';
 
 const workspaceData = typeof module !== 'undefined' ? require('./workspace.js') : Workspace;
+const reminderData = typeof module !== 'undefined' ? require('./reminders.js') : Reminders;
 
 // Re-read inside the lock. A storage event can arrive after a second tab has clicked Save.
 function deskStore(initial, storage, locks) {
@@ -31,7 +32,7 @@ function deskStore(initial, storage, locks) {
   async function write(change) {
     function commit() {
       const latest = read();
-      change(latest);
+      if (change(latest) === skipWrite) return latest;
       validate(latest);
       if (storage) storage.setItem(key, JSON.stringify(latest));
       else memory = structuredClone(latest);
@@ -40,7 +41,22 @@ function deskStore(initial, storage, locks) {
     return storage && locks ? locks.request(key, async () => commit()) : commit();
   }
 
-  return { key, read, write };
+  const skipWrite = Symbol('skip');
+
+  // Read the saved schedule and work inside the same lock that claims today's alert.
+  async function claimReminder(desk, now) {
+    let day;
+    const state = await write(latest => {
+      const setting = latest.reminders?.[desk];
+      if (!reminderData.ready(setting, now)) return skipWrite;
+      day = reminderData.due(latest[desk], now);
+      if (!day) return skipWrite;
+      setting.last = day.date;
+    });
+    return { day, setting: state.reminders?.[desk] };
+  }
+
+  return { key, read, write, claimReminder };
 }
 
 class DeskError extends Error {}
