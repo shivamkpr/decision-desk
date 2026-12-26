@@ -51,4 +51,17 @@ function requireCurrent(previous, latest) {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = { deskStore, requireCurrent, DeskError };
+function currentDecision(previous, project, index) {
+  const prior = previous.decisions[index];
+  const current = prior.uid ? project.decisions.find(item => item.uid === prior.uid) : project.decisions[index];
+  requireCurrent(prior, current);
+  return current;
+}
+
+function requireReviewInputs(previous, project, cutoff, latestCutoff) {
+  requireCurrent(previous.notes, project.notes);
+  requireCurrent(previous.ideas.map(i => [i.id, i.title]), project.ideas.map(i => [i.id, i.title]));
+  requireCurrent(cutoff, latestCutoff);
+}
+
+if (typeof module !== 'undefined') module.exports = { deskStore, requireCurrent, currentDecision, requireReviewInputs, DeskError };

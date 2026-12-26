@@ -85,6 +85,27 @@ const FollowUp = (() => {
     return { due: due.sort(byDate), upcoming: upcoming.sort(byDate), unplanned, changed, reconsider };
   }
 
+  function workload(tasks = [], today = currentDate()) {
+    const open = tasks.filter(t => t.status !== 'Done').sort((a, b) =>
+      a.due.localeCompare(b.due) || b.id - a.id);
+    const done = tasks.filter(t => t.status === 'Done').sort((a, b) =>
+      b.completed.localeCompare(a.completed) || b.id - a.id);
+    return {
+      open, done,
+      blocked: open.filter(t => t.status === 'Blocked'),
+      overdue: open.filter(t => t.due < today),
+      due: open.filter(t => t.due === today),
+      upcoming: open.filter(t => t.due > today),
+      finished: done.filter(t => t.completed === today)
+    };
+  }
+
+  function blockerLabel(task, today = currentDate()) {
+    // Subtract calendar dates, not local midnights across daylight saving changes.
+    const days = Math.max(0, (Date.parse(today) - Date.parse(task.blockedSince)) / 86400000);
+    return (days ? 'Blocked ' + measured(days, 'days') : 'Blocked') + (days > 3 ? ' · Raise at standup' : '');
+  }
+
   function measured(value, unit) {
     if (Math.abs(value) === 1 && /^(seconds|minutes|hours|days|weeks|months|percentage points)$/i.test(unit)) {
       unit = unit.slice(0, -1);
@@ -96,11 +117,34 @@ const FollowUp = (() => {
     return plan.direction + ' ' + measured(plan.target, plan.unit);
   }
 
-  function brief(item) {
-    const base = engine.brief(item);
+  const plain = s => s.replace(/[\\\x60*_{}\[\]()<>#|!~]/g, '\\$&').replace(/\s+/g, ' ');
+
+  function capacityBrief(project, ranked, budget, weights, plan) {
+    return [
+      '# ' + project.name + ' | Capacity scenario | ' + currentDate(),
+      ...(project.name === 'Kiln Club' ? ['', 'Fictional demo workspace.'] : []),
+      '', 'Scenario only, not a commitment. ' + plan.days + ' of ' + budget + ' workdays, ' +
+        plan.members + ' distinct members, ' + plan.points + ' weighted points.',
+      '', 'Maximize total reach × impact × confidence within the budget. Repeated members can add value to more than one idea. Equal points favor fewer days.',
+      '', '## Assumptions', '',
+      ...ranked.map(idea => '- ' + (plan.picks.includes(idea) ? 'In plan' : weights.get(idea.id) ? 'Not selected' : 'Excluded') +
+        ': ' + plain(idea.title) + ' | Reach ' + idea.reach + ' | Impact ' + idea.impact + ' | ' +
+        measured(idea.days, 'days') + ' | ' + weights.get(idea.id) + '% weight'), ''
+    ].join('\n');
+  }
+
+  function taskLine(task, today) {
+    const status = task.blocker ? blockerLabel(task, today) + ': ' + plain(task.blocker) :
+      task.completed ? 'Done ' + task.completed : task.status;
+    return '- ' + plain(task.title) + ' | ' + plain(task.owner) + ' | Due ' + task.due + ' | ' + status;
+  }
+
+  function brief(item, tasks = []) {
+    let base = engine.brief(item);
+    const linked = tasks.filter(t => t.decision === item.uid);
+    if (linked.length) base += ['', '## Delivery tasks (current)', '', ...linked.map(t => taskLine(t)), ''].join('\n');
     const { plan } = item;
     if (!plan) return base;
-    const plain = s => s.replace(/[\\\x60*_{}\[\]()<>#|!~]/g, '\\$&').replace(/\s+/g, ' ');
     return base + [
       '', '## Follow-up', '',
       plain(plan.owner) + ' | ' + plan.phase + ' | Target: ' + plain(target(plan)),
@@ -110,7 +154,44 @@ const FollowUp = (() => {
     ].join('\n');
   }
 
-  return { phases, directions, actions, currentDate, later, compare, signal, latestByIdea, agenda, measured, target, brief };
+  function dayBrief(project, today = currentDate()) {
+    const work = workload(project.tasks, today);
+    const { due, upcoming, unplanned, reconsider, changed } = agenda(project, today);
+    const decisions = new Map(project.decisions.map(item => [item.uid, item]));
+    const lines = ['# ' + project.name + ' | ' + today];
+    if (project.name === 'Kiln Club') lines.push('', 'Fictional demo workspace.');
+    const section = (label, rows) => {
+      if (rows.length) lines.push('', '## ' + label, '', ...rows);
+    };
+    const describe = task => {
+      const item = decisions.get(task.decision);
+      return taskLine(task, today) + (item ? ' | ' + item.call + ': ' + plain(item.title) : '');
+    };
+    section('Completed today', work.finished.map(describe));
+    section('Blocked', work.blocked.map(describe));
+    section('Overdue', work.overdue.filter(t => !t.blocker).map(describe));
+    section('Still due today', work.due.filter(t => !t.blocker).map(describe));
+    section('Coming up', work.upcoming.filter(t => !t.blocker).map(describe));
+    section('Decided today', project.decisions.filter(item => currentDate(new Date(item.date)) === today)
+      .map(item => '- ' + item.call + ': ' + plain(item.title) + ' | ' + plain(item.reason)));
+    section('Outcomes today', project.decisions.flatMap(item => (item.plan?.results || []).filter(r => r.date === today)
+      .map(r => '- ' + plain(item.title) + ' | ' + plain(measured(r.actual, item.plan.unit)) + ' vs ' +
+        plain(target(item.plan)) + ' | ' + r.action + ': ' + plain(r.lesson))));
+    const review = ({ item }) => '- ' + plain(item.title) + ' | ' + plain(item.plan.owner) + ' | ' +
+      item.plan.due + ' | ' + plain(target(item.plan));
+    section('Reviews due', due.map(review));
+    section('To reconsider', reconsider.map(({ item, change }) => '- ' + plain(item.title) + ' | ' + plain(change)));
+    section('Changed since the decision', changed.map(({ item, change }) => '- ' + plain(item.title) + ' | ' + plain(change)));
+    section('Missing review plans', unplanned.map(({ item }) => '- ' + plain(item.title)));
+    section('Next reviews', upcoming.map(review));
+    const pending = project.notes.filter(n => !n.idea && !n.parked).length;
+    if (pending) section('Inbox', ['- ' + pending + ' pending ' + (pending === 1 ? 'note' : 'notes')]);
+    if (!lines.some(line => line.startsWith('## '))) lines.push('', 'No tasks, decisions or reviews to report today.');
+    return lines.join('\n') + '\n';
+  }
+
+  return { phases, directions, actions, currentDate, later, compare, signal, latestByIdea, agenda,
+    workload, blockerLabel, measured, target, brief, dayBrief, capacityBrief };
 })();
 
 if (typeof module !== 'undefined') module.exports = FollowUp;

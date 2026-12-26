@@ -13,7 +13,7 @@ const score = Desk.scoreLabel;
 
 function initial() {
   return {
-    active: 'sample', sample: sampleStudio(),
+    active: 'sample', sample: demoWork(),
     own: { name: 'My desk', ideas: [], notes: [], decisions: [] },
     cutoff: 0.3, ownCutoff: 0.3, mode: 'value', started: false
   };
@@ -24,7 +24,7 @@ let app;
 let writing = 0;
 let savingDialog = false;
 let dialogBoard;
-let renderedInbox;
+let queue;
 let switchVersion = 0;
 let storageLabel;
 const storageStatus = $('#storage');
@@ -55,10 +55,10 @@ let view;
 let labFilter = 'all';
 let labMode;
 let tour = 0;
-let startImport = false;
 let shownDay;
 let toastTimer;
 const board = () => app[app.active];
+const decisionAnchor = uid => 'decision-' + app.active + '-' + uid;
 const inbox = () => board().notes.filter(Insights.pending);
 const cutoffKey = () => app.active === 'own' ? 'ownCutoff' : 'cutoff';
 const threshold = () => app[cutoffKey()];
@@ -187,7 +187,6 @@ function empty(title, detail, action = '') {
   return `<div class="empty"><h2>${title}</h2><p>${detail}</p>${action}</div>`;
 }
 
-const addNote = '<button class="primary" data-action="note">+ Add feedback</button>';
 const addIdea = '<button class="secondary" data-action="idea">+ New idea</button>';
 const importNotes = '<button class="primary" data-action="import">Import notes</button>';
 const askDesk = '<button class="secondary" data-action="ask">Ask the desk</button>';
@@ -214,7 +213,7 @@ function backlog() {
   const total = board().notes.filter(note => note.idea).length;
   const head = intro('What should we build next?',
     `${count(ranked.length, 'idea')} ranked from ${count(total, 'linked note')}. <a href="#inbox">${inbox().length} waiting for review →</a>`,
-    askDesk + addIdea + addNote);
+    askDesk + addIdea + '<button class="primary" data-action="capacity">Plan capacity</button>');
   if (!ranked.length) return gettingStarted();
   let index = ranked.findIndex(row => row.id === selected);
   if (index < 0) index = 0;
@@ -237,6 +236,7 @@ function backlog() {
         <span>${valueMode ? 'Members × impact ÷ effort in days' : 'Distinct member IDs, not total requests'}</span>
         <button class="link" data-action="about">Scoring guide</button>
       </div>
+      <button class="link" data-action="note">+ Add feedback</button>
     </section>
     <section id="evidence" tabindex="-1" aria-label="Selected idea">${detail(ranked[index], index)}</section>
   </div>`;
@@ -250,6 +250,7 @@ function reviewCard(note, predict, hasExamples) {
   const previous = note.parked ? 'park' : note.idea;
   const match = previous ? null : predict(note.text, threshold());
   const suggested = match?.suggested;
+  const destination = queue.edits.get(note.id) ?? previous ?? suggested;
   const status = note.idea ? `Linked to ${esc(ideaName(note.idea))}` : note.parked ? 'Set aside' :
     suggested ? `Suggested: <b>${esc(ideaName(suggested))}</b>` : 'No suggestion · Review manually';
   const explain = previous ? '' : match.hold ? `<p class="caption">${esc(match.hold)}. Review manually to change it.</p>` : match.note ?
@@ -259,7 +260,7 @@ function reviewCard(note, predict, hasExamples) {
     hasExamples ? '<p class="caption">No words in common with a linked note.</p>' :
       '<p class="caption">Confirm the first example to start getting suggestions.</p>';
   return `<article class="review">
-    <div>${previous ? '' : `<label class="check pick-note"><input class="pick" type="checkbox" value="${note.id}">Select note ${note.id}</label>`}
+    <div>${previous ? '' : `<label class="check pick-note"><input class="pick" type="checkbox" value="${note.id}" ${queue.picks.has(note.id) ? 'checked' : ''}>Select note ${note.id}</label>`}
       ${quote(note)}<div class="row"><div class="status">${status}</div>
       <button class="link" data-action="note" data-id="${note.id}" aria-label="Edit note ${note.id}">Edit note</button></div>
       ${explain}${historyFor(note)}</div>
@@ -268,9 +269,9 @@ function reviewCard(note, predict, hasExamples) {
       <label>Route note ${note.id}
         <select name="target" required>
           ${choice('', 'Choose an idea…', null)}
-          ${board().ideas.map(i => choice(i.id, i.title, previous || suggested)).join('')}
-          ${choice('park', 'Set aside · no fit', previous)}
-          ${previous ? choice('open', 'Return to inbox', previous) : ''}
+          ${board().ideas.map(i => choice(i.id, i.title, destination)).join('')}
+          ${choice('park', 'Set aside · no fit', destination)}
+          ${previous ? choice('open', 'Return to inbox', destination) : ''}
         </select>
       </label><button class="secondary">${previous ? 'Update' : 'Confirm'}</button>
     </form>${previous ? '' : `<button class="link" data-action="from-note" data-id="${note.id}">Create idea from this note →</button>`}</div>
@@ -285,7 +286,7 @@ function review() {
     ['park', 'Set aside', board().notes.filter(note => note.parked)]
   ];
   const rows = groups.find(group => group[0] === filter)[2];
-  const predict = Insights.reviewer(board().notes);
+  prepareQueue(rows, linked.length);
   return intro('Feedback inbox', 'Only confirmed links count toward priority. The classifier learns from those links.',
     addIdea + importNotes + '<button class="secondary" data-action="note">+ Add feedback</button>') +
     (filter === 'open' ? themeStrip() : '') +
@@ -295,14 +296,13 @@ function review() {
           `<button data-action="filter" data-id="${id}" aria-pressed="${filter === id}">${text} ${list.length}</button>`).join('')}</div>
         <button class="link" data-action="review-lab">Similarity cutoff: ${pct(threshold())} →</button>
       </div>
-      ${filter === 'open' && rows.length ? `<div class="row tools batch-tools">
-        <label class="check"><input id="select-all" type="checkbox">Select all pending</label>
-        <span class="caption" id="batch-count" role="status">0 selected</span>
-        <button class="secondary" data-action="batch-review" id="review-batch" disabled>Review selected</button>
+      ${rows.length ? `<div class="search-tools">
+        <input id="find-note" type="search" aria-label="Search notes" placeholder="Search member, note, idea or words" value="${esc(queue.query)}">
+        <select id="note-source" aria-label="Filter by source">${choice('', 'All sources')}${Workspace.sources.map(s => choice(s, s, queue.source)).join('')}</select>
+        <button class="link" data-action="clear-search">Clear</button>
       </div>` : ''}
-      ${rows.length ? rows.map(note => reviewCard(note, predict, linked.length > 0)).join('') :
-        empty(filter === 'open' ? 'No notes waiting' : 'No notes here yet',
-          'Review a new comment or revisit your priorities.', '<a href="#backlog">See backlog →</a>')}
+      <div class="row tools pager"><span class="caption" role="status" id="note-range"></span><div class="actions" id="page-controls"></div></div>
+      <div id="note-results"></div>
     </section>`;
 }
 
@@ -355,11 +355,24 @@ function evaluateLab(cutoff = app.cutoff) {
 }
 
 function decisions() {
+  if (location.hash.startsWith('#decision-')) {
+    const [, desk, uid] = /^#decision-(sample|own)-([1-9]\d{0,14})$/.exec(location.hash) || [];
+    if (desk && desk !== app.active) {
+      return empty('Decision on another desk', 'This link belongs to ' + esc(app[desk].name) + '.',
+        `<button class="primary" data-action="open-decision" data-id="${desk}">Open in ${esc(app[desk].name)} →</button>`);
+    }
+    if (!uid || !board().decisions.some(item => item.uid === Number(uid))) {
+      return empty('Decision not available', 'This link is incomplete or the decision is no longer on this desk.',
+        '<a href="#decisions">Open decision log →</a>');
+    }
+  }
   const ranks = { value: Desk.rank(board()), reach: Desk.rank(board(), 'reach') };
   return intro('Decision log', 'Compare results with the original bet. Estimates and quotes stay as they were when you made the call.', askDesk) +
     (board().decisions.map((item, i) => {
       const change = FollowUp.signal(item, ranks[item.mode]);
-      return `<article class="paper logged">
+      const anchor = item.uid ? decisionAnchor(item.uid) : '';
+      return `<article class="paper logged" tabindex="-1" ${anchor ? 'id="' + anchor + '"' : ''}
+        ${anchor && location.hash === '#' + anchor ? 'aria-current="location"' : ''}>
       <div class="row"><span class="eyebrow">${item.date.slice(0, 10)} UTC / ${esc(item.call)}</span>
         <div class="actions"><button class="link danger" data-action="remove-decision" data-id="${i}">Delete</button>
         <button class="link" data-action="download" data-id="${i}">Download brief ↓</button></div></div>
@@ -368,6 +381,7 @@ function decisions() {
       <p class="caption">Rank ${item.rank} · ${Desk.formula(item)} = ${score(item.score)}</p>
       ${item.alternative ? `<p class="caption">Best other option: ${esc(item.alternative.title)} (${score(item.alternative.score)})</p>` : ''}
       ${change ? `<p class="delta"><b>Since this decision:</b> ${esc(change)}</p>` : ''}
+      ${decisionWork(item, i, board().tasks || [])}
       ${planSummary(item, i)}
       ${board().ideas.some(idea => idea.id === item.id) ? `<button class="link" data-action="inspect" data-id="${esc(item.id)}">Revisit in backlog →</button>` : ''}
       <details><summary>${count(item.evidence.length, 'source note')}</summary>${item.evidence.map(quote).join('')}</details>
@@ -379,10 +393,14 @@ function decisions() {
 function render() {
   const pages = { welcome, today, backlog, inbox: review, evaluation: laboratory, decisions };
   const hash = location.hash.slice(1);
-  const next = Object.hasOwn(pages, hash) ? hash : app.started === false ? 'welcome' : 'today';
+  const next = hash.startsWith('decision-') ? 'decisions' :
+    Object.hasOwn(pages, hash) ? hash : app.started === false ? 'welcome' : 'today';
   if (next === 'inbox' && view !== 'inbox') filter = 'open';
   view = next;
-  if (view !== 'evaluation') labMode = undefined;
+  if (view !== 'evaluation') {
+    labMode = undefined;
+    labelFirstOnly = false;
+  }
   if (!['backlog', 'inbox', 'decisions'].includes(view) || app.active !== 'sample') tour = 0;
   shownDay = FollowUp.currentDate();
   document.body.dataset.page = view;
@@ -394,30 +412,23 @@ function render() {
   $('.resume').textContent = 'Resume ' + board().name + ' →';
   $('#pending').textContent = inbox().length || '';
   $('#workspace').textContent = board().name + ' ▾';
-  const previous = renderedInbox;
-  const drafts = view === 'inbox' && previous?.name === board().name ?
-    main.querySelectorAll('select[data-edited], .pick:checked') : [];
-  renderedInbox = view === 'inbox' ? board() : undefined;
+  if (view !== 'inbox') queue = undefined;
   main.innerHTML = tourGuide() + pages[view]();
-  if (drafts.length) restoreRoutes(previous, drafts);
+  if (view === 'inbox') renderQueue();
   if (view === 'evaluation' && labMode === 'sample') evaluateLab();
   if (view === 'evaluation' && labMode === 'reviews') previewReviews(threshold());
-  if (view === 'inbox' && startImport) {
-    startImport = false;
-    importDialog();
-  }
 }
 
 function workspaceDialog() {
   const sample = app.active === 'sample';
-  show('Choose a workspace', `<p>Kiln Club is a fictional example. My desk starts empty. Your notes and decisions stay separate in this browser.</p>
+  show('Choose a workspace', `<p>Kiln Club is a fictional example. My desk starts empty. Tasks, notes and decisions stay separate in this browser.</p>
     <button data-action="switch" class="primary">${sample ? 'Open my desk' : 'Open Kiln Club'}</button>
     <section class="manage">
       <h3>Manage ${esc(board().name)}</h3>
       <p id="inventory" role="status">${inventory(board())}</p>
       <div class="actions"><button data-action="backup" class="secondary">Download backup</button>
         <button data-action="restore" class="secondary">Restore backup</button></div>
-      <p class="note">Use anonymous IDs and nonsensitive notes. Browser data and JSON backups are not encrypted by this app. A backup includes this desk's notes and decision quotes.</p>
+      <p class="note">Use anonymous IDs and nonsensitive notes. Browser data and JSON backups are not encrypted by this app. A backup includes tasks, notes and decision quotes.</p>
       <button data-action="reset" class="link danger">${sample ? 'Reset sample' : 'Clear my desk'}</button>
     </section>`);
 }
@@ -452,14 +463,16 @@ function recordDialog() {
     <form data-form="record" data-id="${esc(idea.id)}" data-mode="${app.mode}">
       <label>Decision<select name="call">${Workspace.calls.map(call => choice(call, call)).join('')}</select></label>
       <label>Why this over the alternatives?<textarea name="reason" maxlength="500" rows="4" required></textarea></label>
+      <label class="check"><input type="checkbox" id="start-task"> Add the first task</label>
+      <fieldset id="first-task" hidden disabled><legend>Delivery</legend>${taskFields()}</fieldset>
       <label class="check"><input type="checkbox" id="track"> Set a target and schedule a review</label>
       <fieldset id="plan" hidden disabled><legend>${esc(idea.measure)}</legend>${planFields()}</fieldset>
       <p class="hint">Keep a snapshot of today’s score and linked quotes. You can add a review plan later.</p>
       <button class="primary">Save decision</button>
     </form>`);
-  $('#track').onchange = event => {
-    $('#plan').hidden = $('#plan').disabled = !event.target.checked;
-  };
+  for (const [toggle, section] of [['#track', '#plan'], ['#start-task', '#first-task']]) {
+    $(toggle).onchange = event => { $(section).hidden = $(section).disabled = !event.target.checked; };
+  }
 }
 
 function quote(note) {
@@ -497,7 +510,7 @@ function download(filename, contents, type) {
 }
 
 function inventory(project) {
-  return [count(project.ideas.length, 'idea'), count(project.notes.length, 'note'),
+  return [count(project.tasks?.length || 0, 'task'), count(project.ideas.length, 'idea'), count(project.notes.length, 'note'),
     count(project.decisions.length, 'decision')].join(' · ');
 }
 
@@ -571,10 +584,10 @@ function importDialog(raw = '') {
       const accepted = chosen();
       if (!accepted.length) return;
       if (!await save((project, previous) => {
-        requireCurrent(previous, project);
+        requireCurrent(previous.notes, project.notes);
         Workspace.addNotes(project, accepted);
       })) return;
-      filter = 'open';
+      returnToPending();
       modal.close();
       flash('Added ' + count(accepted.length, 'note') + ' for review.');
       go('inbox');
@@ -609,9 +622,13 @@ function replaceDialog(replacement, reset = false) {
       })) return;
       selected = undefined;
       filter = 'open';
+      queue = undefined;
+      delete scenarios[app.active];
+      taskOwner = '';
+      taskView = 'open';
       modal.close();
       flash(reset ? 'Workspace reset.' : 'Backup restored.');
-      go('backlog');
+      go('today');
     });
 }
 
@@ -624,9 +641,12 @@ function removeDialog(kind, id) {
   } else if (kind === 'note') {
     description = esc(board().notes.find(item => item.id === Number(id)).text) +
       '</p><p>Saved decisions keep their copies of this quote.';
+  } else if (kind === 'task') {
+    description = esc(board().tasks.find(task => task.id === Number(id)).title) +
+      '</p><p>The linked decision and evidence will not change.';
   } else {
     const decision = board().decisions[Number(id)];
-    description = `<b>${esc(decision.call)}: ${esc(decision.title)}</b></p><p>${esc(decision.reason)}</p><p>The original notes and ideas will not change.`;
+    description = `<b>${esc(decision.call)}: ${esc(decision.title)}</b></p><p>${esc(decision.reason)}</p><p>Tasks stay on Today but lose this link. The original notes and ideas will not change.`;
   }
   confirmDialog('Delete ' + kind + '?', `<p>${description}</p><p>This cannot be undone.</p>`,
     'Delete ' + kind, async () => {
@@ -643,29 +663,48 @@ function go(page) {
   if (location.hash !== '#' + page) location.hash = page;
   else {
     render();
-    main.focus();
+    if (page.startsWith('decision-')) focusPage();
+    else main.focus();
   }
 }
 
-async function switchBoard(name, start = false) {
+async function switchBoard(name, start = false, destination = 'today') {
   if (!await preference('active', name)) return;
   selected = undefined;
   filter = 'open';
+  queue = undefined;
+  taskOwner = '';
+  taskView = 'open';
   tour = start && name === 'sample' ? 1 : 0;
-  startImport = start && name === 'own' && !board().notes.length && !board().ideas.length;
   if (tour) app.mode = 'value';
   modal.close();
-  go(tour ? 'backlog' : startImport ? 'inbox' : 'today');
+  go(tour ? 'backlog' : destination);
 }
 
 async function act(action, id) {
   switch (action) {
     case 'start': await switchBoard(id, true); break;
+    case 'open-decision': await switchBoard(id, false, location.hash.slice(1)); break;
     case 'tour':
       tour = Number(id);
       go(tour === 2 ? 'inbox' : tour === 3 ? 'backlog' : view);
       break;
     case 'ask': assistantDialog(id || selected); break;
+    case 'capacity': capacityDialog(); break;
+    case 'reset-scenario':
+      delete scenarios[app.active];
+      capacityDialog();
+      break;
+    case 'task': taskDialog(id); break;
+    case 'linked-task': taskDialog(null, Number(id)); break;
+    case 'task-date': modal.querySelector('[name=taskDue]').value = FollowUp.later(Number(id)); break;
+    case 'task-view':
+      taskView = id;
+      render();
+      $('[data-action=task-view][aria-pressed=true]').focus({ preventScroll: true });
+      break;
+    case 'toggle-task': await toggleTask(Number(id)); break;
+    case 'day-brief': dayDialog(); break;
     case 'open-inbox':
       modal.close();
       filter = 'open';
@@ -675,6 +714,18 @@ async function act(action, id) {
     case 'from-note': themeDialog(null, Number(id)); break;
     case 'discover': discoverDialog(); break;
     case 'batch-review': batchDialog(); break;
+    case 'label-first': labelFirstDialog(); break;
+    case 'note-page':
+      queue.page += Number(id);
+      renderQueue();
+      $('.review .pick, .review select')?.focus();
+      $('.pager').scrollIntoView({ block: 'start' });
+      break;
+    case 'clear-search':
+      $('#find-note').value = $('#note-source').value = '';
+      searchQueue();
+      $('#find-note').focus();
+      break;
     case 'review-lab':
       labMode = 'reviews';
       go('evaluation');
@@ -697,7 +748,7 @@ async function act(action, id) {
     case 'restore': restoreDialog(); break;
     case 'reset': replaceDialog(initial()[app.active], true); break;
     case 'import': importDialog(); break;
-    case 'remove-idea': case 'remove-note': case 'remove-decision':
+    case 'remove-idea': case 'remove-note': case 'remove-decision': case 'remove-task':
       removeDialog(action.slice(7), id);
       break;
     case 'idea': ideaDialog(id); break;
@@ -707,7 +758,7 @@ async function act(action, id) {
     case 'result': resultDialog(Number(id)); break;
     case 'download': {
       const item = board().decisions[Number(id)];
-      download('decision-' + item.date.replace(/\D/g, '') + '.md', FollowUp.brief(item), 'text/markdown');
+      download('decision-' + item.date.replace(/\D/g, '') + '.md', FollowUp.brief(item, board().tasks), 'text/markdown');
       break;
     }
     case 'compare':
@@ -757,13 +808,24 @@ $('.skip').addEventListener('click', event => {
   main.scrollIntoView({ block: 'start' });
 });
 
+document.addEventListener('keydown', event => {
+  if (view === 'welcome' || modal.open || event.repeat || event.isComposing ||
+      event.target.matches('input, select, textarea, [contenteditable]')) return;
+  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
+    event.preventDefault();
+    taskDialog();
+  }
+});
+
 document.addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
   if (button) act(button.dataset.action, button.dataset.id);
 });
 
 document.addEventListener('input', event => {
-  if (event.target.id === 'cutoff') {
+  if (event.target.id === 'find-note') {
+    searchQueue();
+  } else if (event.target.id === 'cutoff') {
     evaluateLab(Number(event.target.value) / 100);
   } else if (event.target.id === 'trial') {
     previewReviews(Number(event.target.value) / 100);
@@ -771,12 +833,30 @@ document.addEventListener('input', event => {
 });
 
 document.addEventListener('change', async event => {
+  if (event.target.id === 'first-only') {
+    labelFirstOnly = event.target.checked;
+    previewReviews(Number($('#trial').value) / 100);
+  }
+  if (event.target.id === 'task-owner') {
+    taskOwner = event.target.value;
+    render();
+    $('#task-owner')?.focus({ preventScroll: true });
+  }
+  if (event.target.id === 'note-source') searchQueue();
   if (event.target.id === 'select-all') {
+    queue.picks = new Set(event.target.checked ? queue.matches.map(note => note.id) : []);
     main.querySelectorAll('.pick').forEach(box => { box.checked = event.target.checked; });
     selectBatch();
   }
-  if (event.target.matches('.pick')) selectBatch();
-  if (event.target.name === 'target') event.target.dataset.edited = 'true';
+  if (event.target.matches('.pick')) {
+    const id = Number(event.target.value);
+    if (event.target.checked) queue.picks.add(id);
+    else queue.picks.delete(id);
+    selectBatch();
+  }
+  if (event.target.form?.dataset.form === 'link') {
+    queue.edits.set(Number(event.target.form.dataset.id), event.target.value);
+  }
   if (event.target.id === 'cutoff' && app.active === 'sample') {
     const cutoff = Number(event.target.value) / 100;
     if (!await preference('cutoff', cutoff) && !writing && view === 'evaluation' && labMode === 'sample') {
@@ -808,14 +888,20 @@ document.addEventListener('submit', async event => {
     data.set(name, value.trim());
   }
   const kind = form.dataset.form;
+  const rowIndex = kind === 'link' ? [...main.querySelectorAll('.review form')].indexOf(form) : -1;
   const active = app.active;
   const cutoff = threshold();
-  const destination = ['record', 'plan', 'result'].includes(kind) ? 'decisions' : kind === 'note' ? 'inbox' :
+  let destination = ['record', 'plan', 'result'].includes(kind) ? 'decisions' : kind === 'note' ? 'inbox' :
     kind === 'theme' ? 'backlog' : view;
   let message;
   let nextSelection = selected;
   const saved = await save((project, previous, state) => {
-    if (kind === 'theme') {
+    if (kind === 'task') {
+      const task = saveTask(project, previous, id ? Number(id) : null, data);
+      if (view === 'decisions' && task.decision) destination = decisionAnchor(task.decision);
+      message = id ? 'Task updated.' : 'Task added to Today.';
+      if (task.completed) message = 'Task saved in Today → Done.';
+    } else if (kind === 'theme') {
       requireCurrent(previous, project);
       requireCurrent(cutoff, state[cutoffKey()]);
       if (!included.length) throw new DeskError('Choose at least one note.');
@@ -877,9 +963,11 @@ document.addEventListener('submit', async event => {
       if (data.has('target')) item.plan = makePlan(data);
       for (const quote of item.evidence) delete quote.reviews;
       project.decisions.unshift(item);
+      if (data.has('taskTitle')) saveTask(project, previous, null, data, item);
+      message = data.has('taskTitle') ? 'Decision saved. Task added to Today.' : 'Decision recorded.';
     } else if (kind === 'plan' || kind === 'result') {
-      const item = project.decisions[id];
-      requireCurrent(previous.decisions[id], item);
+      const item = currentDecision(previous, project, id);
+      if (item.uid) destination = decisionAnchor(item.uid);
       if (!item.plan) item.plan = makePlan(data);
       else {
         item.plan.phase = data.get('phase');
@@ -894,26 +982,44 @@ document.addEventListener('submit', async event => {
     }
   });
   if (!saved) return;
+  if (kind === 'task' || (kind === 'record' && data.has('taskTitle'))) {
+    taskOwner = '';
+    taskView = data.get('taskStatus') === 'Done' ? 'done' : 'open';
+  }
   if (kind === 'link') {
     if (view === 'inbox' && !modal.open && app.active === active) {
       selected = nextSelection;
       flash(message);
+      const routes = main.querySelectorAll('.review select');
+      (routes[rowIndex] || routes[routes.length - 1] || $('.toggle [aria-pressed=true]'))?.focus();
     }
     return;
   }
-  if (kind === 'note' && message) filter = 'open';
+  if (kind === 'note' && message) returnToPending(Number(id));
   selected = nextSelection;
   if (message) flash(message);
   modal.close();
   go(destination);
+  if (kind === 'note' && id) main.querySelector(`.review form[data-id="${Number(id)}"] select`)?.focus();
 });
+
+function focusPage() {
+  if (modal.open) return;
+  const item = view === 'decisions' && document.getElementById(location.hash.slice(1));
+  if (item) {
+    item.focus({ preventScroll: true });
+    item.scrollIntoView({ block: 'start' });
+  } else {
+    main.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+}
 
 window.addEventListener('hashchange', () => {
   switchVersion++;
   if (modal.open) modal.close();
   render();
-  if (!modal.open) main.focus({ preventScroll: true });
-  window.scrollTo(0, 0);
+  focusPage();
 });
 
 function refreshDay() {
@@ -923,3 +1029,4 @@ document.addEventListener('visibilitychange', refreshDay);
 modal.addEventListener('close', refreshDay);
 setInterval(refreshDay, 60_000);
 render();
+if (view === 'decisions' && location.hash.startsWith('#decision-')) focusPage();

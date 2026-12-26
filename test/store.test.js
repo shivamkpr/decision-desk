@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { deskStore, requireCurrent } = require('../docs/store.js');
+const { deskStore, requireCurrent, currentDecision, requireReviewInputs } = require('../docs/store.js');
 const { sampleStudio } = require('../docs/sample.js');
 const Desk = require('../docs/engine.js');
 const Workspace = require('../docs/workspace.js');
@@ -101,4 +101,41 @@ test('memory-only mode isolates failed changes and separate tabs', async () => {
   assert.equal(first.read().active, 'own');
   assert.equal(first.read().sample.ideas[0].days, 2);
   assert.equal(deskStore(initial).read().active, 'sample');
+});
+
+test('task edits follow a stable decision through concurrent inserts but reject replaced or deleted links', async () => {
+  const { first, second } = tabs();
+  const task = { title: 'Talk to members', owner: 'PM', status: 'Open', due: '2026-08-15' };
+  const record = desk => Desk.record(desk, 'wait', 'value', 'Build', 'Pilot', true);
+  await first.write(({ sample }) => {
+    sample.decisions.push(record(sample));
+    Workspace.putTask(sample, null, task, sample.decisions[0]);
+  });
+  const previous = first.read().sample;
+  await second.write(({ sample }) => sample.decisions.unshift(record(sample)));
+  await first.write(({ sample }) => {
+    const item = currentDecision(previous, sample, 0);
+    Workspace.putTask(sample, previous.tasks[0].id, { ...task, owner: 'Sam' }, item);
+  });
+  const copy = first.read().sample;
+  assert.equal(copy.tasks[0].decision, copy.decisions[1].uid);
+  assert.equal(copy.decisions[0].uid, undefined);
+  copy.decisions[1].reason = 'Different bet';
+  assert.throws(() => currentDecision(previous, copy, 0), /Another tab/);
+  Workspace.remove(copy, 'decision', 1);
+  assert.throws(() => currentDecision(previous, copy, 0), /Another tab/);
+});
+
+test('reviews tolerate unrelated task updates but not changed evidence, destinations or cutoff', () => {
+  const original = sampleStudio();
+  const latest = structuredClone(original);
+  Workspace.putTask(latest, null, { title: 'Another task', owner: 'Me', status: 'Done', due: '2026-08-15' });
+  latest.ideas[0].days++;
+  assert.doesNotThrow(() => requireReviewInputs(original, latest, 0.3, 0.3));
+  assert.throws(() => requireReviewInputs(original, latest, 0.3, 0.5), /Another tab/);
+  latest.ideas[0].title = 'Different title';
+  assert.throws(() => requireReviewInputs(original, latest, 0.3, 0.3), /Another tab/);
+  latest.ideas = original.ideas;
+  latest.notes.at(-1).text = 'Changed interview';
+  assert.throws(() => requireReviewInputs(original, latest, 0.3, 0.3), /Another tab/);
 });

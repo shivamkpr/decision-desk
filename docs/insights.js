@@ -6,6 +6,44 @@ const Insights = (() => {
   const key = row => JSON.stringify([row.person.trim().toLowerCase(), normalize(row.text) || row.text.trim()]);
   const pending = row => !row.idea && !row.parked;
 
+  function search(notes, ideas, query, source) {
+    const terms = normalize(query).split(' ').filter(Boolean);
+    if (!terms.length && !source) return notes;
+    const titles = new Map(ideas.map(idea => [idea.id, idea.title]));
+    return notes.filter(note => {
+      if (source && note.source !== source) return false;
+      if (!terms.length) return true;
+      const content = normalize([note.id, note.person, note.source, note.text, titles.get(note.idea)].join(' '));
+      return terms.every(term => content.includes(term));
+    });
+  }
+
+  function plan(ranked, budget, weights = new Map()) {
+    if (!Number.isInteger(budget) || budget < 1 || budget > 365) throw new Error('Use 1 to 365 whole days.');
+    // Exact-day knapsack. Walk backwards so each idea can enter the plan only once.
+    const slots = Array(budget + 1);
+    slots[0] = { points: 0 };
+    for (const idea of ranked) {
+      const weight = weights.get(idea.id) ?? 100;
+      if (![0, 50, 80, 100].includes(weight)) throw new Error('Unknown confidence setting.');
+      if (!idea.reach || !weight) continue;
+      for (let days = budget; days >= idea.days; days--) {
+        const prior = slots[days - idea.days];
+        if (!prior) continue;
+        const points = prior.points + idea.reach * idea.impact * weight;
+        if (!slots[days] || points > slots[days].points) slots[days] = { points, idea, prior };
+      }
+    }
+    let used = 0;
+    slots.forEach((slot, days) => {
+      if (slot.points > slots[used].points) used = days;
+    });
+    const picks = [];
+    for (let step = slots[used]; step.idea; step = step.prior) picks.push(step.idea);
+    const members = new Set(picks.flatMap(idea => idea.evidence.map(n => n.person.trim().toLowerCase())));
+    return { picks: picks.reverse(), days: used, points: slots[used].points / 100, members: members.size };
+  }
+
   function duplicates(notes, incoming) {
     const seen = new Set(notes.map(key));
     return incoming.map(row => {
@@ -34,7 +72,7 @@ const Insights = (() => {
     };
   }
 
-  // Keep the prediction shown before the human label, never a prediction on its own training text.
+  // Keep the pre-review prediction, never a prediction on its own training text.
   function route(note, target, match, cutoff) {
     const from = note.idea || (note.parked ? 'park' : 'open');
     if (from === target) return;
@@ -45,14 +83,26 @@ const Insights = (() => {
     note.idea = note.parked || target === 'open' ? null : target;
   }
 
-  function replay(notes, cutoff) {
+  function stageLabels(notes, choices, cutoff) {
+    const predict = reviewer(notes);
+    return notes.filter(note => choices.has(note.id)).map(note => {
+      if (!pending(note) || note.reviews?.length) throw new Error('Use first-time pending notes only.');
+      const draft = { ...note };
+      route(draft, choices.get(note.id), predict(note.text, cutoff), cutoff);
+      draft.reviews[0].labelFirst = true;
+      return draft;
+    });
+  }
+
+  function replay(notes, cutoff, labelFirst = false) {
     const examples = [];
     for (const note of notes) {
       const first = note.reviews?.find(review => review.from === 'open');
-      if (!first || pending(note)) continue;
+      if (!first || pending(note) || (labelFirst && !first.labelFirst)) continue;
       const { score, candidate } = first;
       const match = { score, note: candidate ? { idea: candidate } : null };
-      examples.push({ note, original: model.suggest(match, first.cutoff), expected: note.idea, match });
+      const expected = labelFirst ? (first.target === 'park' ? null : first.target) : note.idea;
+      examples.push({ note, original: model.suggest(match, first.cutoff), expected, match });
     }
     const result = model.evaluate(match => match, examples.map(row => ({ text: row.match, expected: row.expected })), cutoff);
     const rows = result.rows.map(({ idea, outcome }, i) => ({ ...examples[i], idea, outcome }));
@@ -139,7 +189,7 @@ const Insights = (() => {
     return (label[0].toUpperCase() + label.slice(1)).replace(/[\r\n]+/g, ' ').slice(0, 72);
   }
 
-  return { normalize, duplicates, pending, reviewer, route, replay, discover, draftTitle };
+  return { normalize, duplicates, pending, search, plan, reviewer, route, stageLabels, replay, discover, draftTitle };
 })();
 
 if (typeof module !== 'undefined') module.exports = Insights;
