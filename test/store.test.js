@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { deskStore, requireCurrent, currentDecision, requireReviewInputs } = require('../docs/store.js');
+const { deskStore, requireCurrent, currentDecision, requireReviewInputs, requireRankingInputs } = require('../docs/store.js');
 const { sampleStudio } = require('../docs/sample.js');
 const Desk = require('../docs/engine.js');
 const Workspace = require('../docs/workspace.js');
@@ -138,6 +138,19 @@ test('reviews tolerate unrelated task updates but not changed evidence, destinat
   latest.ideas = original.ideas;
   latest.notes.at(-1).text = 'Changed interview';
   assert.throws(() => requireReviewInputs(original, latest, 0.3, 0.3), /Another tab/);
+});
+
+test('roadmap previews tolerate unrelated work but reject changed estimates or linked evidence', () => {
+  const original = sampleStudio();
+  const latest = structuredClone(original);
+  Workspace.addNotes(latest, [{ person: 'M1', source: 'Other', text: 'Pending interview' }]);
+  Workspace.putTask(latest, null, { title: 'Unrelated', owner: 'Me', due: '2027-01-04', status: 'Open' });
+  assert.doesNotThrow(() => requireRankingInputs(original, latest));
+  latest.ideas[0].days++;
+  assert.throws(() => requireRankingInputs(original, latest), /Another tab/);
+  latest.ideas[0].days--;
+  latest.notes[0].idea = 'wait';
+  assert.throws(() => requireRankingInputs(original, latest), /Another tab/);
 });
 
 test('only one tab claims a daily reminder, using the latest work on the opted-in desk', async () => {

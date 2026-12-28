@@ -80,4 +80,9 @@ function requireReviewInputs(previous, project, cutoff, latestCutoff) {
   requireCurrent(cutoff, latestCutoff);
 }
 
-if (typeof module !== 'undefined') module.exports = { deskStore, requireCurrent, currentDecision, requireReviewInputs, DeskError };
+function requireRankingInputs(previous, project) {
+  requireCurrent(previous.ideas, project.ideas);
+  requireCurrent(previous.notes.filter(note => note.idea), project.notes.filter(note => note.idea));
+}
+
+if (typeof module !== 'undefined') module.exports = { deskStore, requireCurrent, currentDecision, requireReviewInputs, requireRankingInputs, DeskError };

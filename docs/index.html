@@ -3,23 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Discover patterns in feedback, rank product ideas and revisit decisions against real outcomes. A local-first workbench for product managers.">
+  <meta name="description" content="Run initiatives, prepare for meetings and turn decisions into commitments you can check against goals. A local-first desk for product managers.">
   <meta name="theme-color" content="#f6f5f0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
-  <title>Decision Desk | From feedback to outcomes</title>
+  <title>Decision Desk | Initiatives, decisions and follow-through</title>
   <link rel="icon" href="mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="shell.css">
   <script defer src="sample.js"></script>
   <script defer src="engine.js"></script>
   <script defer src="insights.js"></script>
   <script defer src="followup.js"></script>
-  <script defer src="reminders.js"></script>
+  <script defer src="planner.js"></script>
   <script defer src="workspace.js"></script>
+  <script defer src="portfolio.js"></script>
+  <script defer src="reminders.js"></script>
   <script defer src="feedback.js"></script>
   <script defer src="store.js"></script>
   <script defer src="journey.js"></script>
   <script defer src="triage.js"></script>
   <script defer src="work.js"></script>
+  <script defer src="initiatives.js"></script>
+  <script defer src="meetings.js"></script>
+  <script defer src="navigation.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -27,19 +33,33 @@
   <header>
     <div class="wrap top">
       <a class="brand" href="#welcome"><img src="mark.svg" width="34" height="34" alt="">Decision Desk</a>
-      <nav aria-label="Workspace">
-        <a href="#today">Today</a>
-        <a href="#inbox">Inbox <span id="pending"></span></a>
-        <a href="#backlog">Backlog</a>
-        <a href="#decisions">Decisions</a>
-        <a href="#evaluation">Model lab</a>
-      </nav>
+      <button class="desk-search secondary" data-action="search" aria-keyshortcuts="Control+k Meta+k">
+        <span>Search &amp; commands</span><kbd>Ctrl K</kbd>
+      </button>
       <button class="quiet" id="workspace" type="button" data-action="workspace"></button>
       <a class="resume" href="#today">Open desk →</a>
     </div>
   </header>
+  <aside class="desk-nav">
+    <nav aria-label="Workspace">
+      <span class="nav-section">Daily work</span>
+      <a href="#today">Today</a>
+      <a href="#portfolio">Portfolio</a>
+      <a href="#meetings">Meetings</a>
+      <a href="#weekly">Weekly review</a>
+      <span class="nav-section">Product thinking</span>
+      <a href="#inbox">Inbox <span id="pending"></span></a>
+      <a href="#backlog">Backlog</a>
+      <a href="#decisions">Decisions</a>
+      <span class="nav-section">Understand the model</span>
+      <a href="#evaluation">Model lab</a>
+    </nav>
+    <div class="nav-capture"><button class="secondary" data-action="preferences">Customize desk</button>
+      <button class="link" data-action="note">+ Add feedback</button>
+      <button class="link" data-action="shortcuts">Keyboard shortcuts</button></div>
+  </aside>
   <main class="wrap" id="main" tabindex="-1">
-    <noscript>This local app needs JavaScript to score evidence and run the model.</noscript>
+    <noscript>Enable JavaScript to open your local desk.</noscript>
   </main>
   <footer class="wrap">
     <span id="storage" role="status"></span>
@@ -47,6 +67,8 @@
     <a href="https://github.com/shivamkpr/decision-desk" rel="noreferrer">Source code ↗</a></div>
   </footer>
   <dialog aria-labelledby="dialog-title"></dialog>
-  <div role="status" aria-live="polite" id="toast"></div>
+  <div role="status" aria-live="polite" id="toast" hidden>
+    <span id="toast-message"></span><button type="button" data-action="dismiss-toast" aria-label="Dismiss notification">×</button>
+  </div>
 </body>
 </html>

@@ -2,21 +2,22 @@
 
 const Reminders = (() => {
   const follow = typeof module !== 'undefined' ? require('./followup.js') : FollowUp;
+  const portfolio = typeof module !== 'undefined' ? require('./portfolio.js') : Portfolio;
   const validTime = time => typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
   const localTime = date => date.toTimeString().slice(0, 5);
 
-  function schedule(project, start) {
+  function schedule(project, start, today = start) {
     const days = new Map();
     function add(due, kind, title) {
       const date = due < start ? start : due;
       if (!days.has(date)) days.set(date, { date, tasks: [], reviews: [], standups: [] });
-      days.get(date)[kind].push(title);
+      (days.get(date)[kind] ??= []).push(title);
     }
     for (const task of project.tasks || []) {
       if (task.status === 'Done') continue;
       if (task.blockedSince) {
         const flag = new Date(task.blockedSince + 'T00:00:00Z');
-        flag.setUTCDate(flag.getUTCDate() + 4);
+        flag.setUTCDate(flag.getUTCDate() + follow.preferences(project).escalate + 1);
         const due = task.due < start ? start : task.due;
         if (flag <= Date.parse(due)) {
           const standup = flag.toISOString().slice(0, 10);
@@ -29,11 +30,18 @@ const Reminders = (() => {
     for (const item of project.decisions) {
       if (item.plan?.due) add(item.plan.due, 'reviews', item.title);
     }
+    for (const meeting of portfolio.upcoming(project)) add(meeting.next, 'meetings', meeting.title);
+    for (const goal of project.goals || []) {
+      if (goal.archived) continue;
+      const { latest } = portfolio.readingsAsOf(goal, today);
+      if (!latest || !follow.compare(goal, latest.value).met) add(goal.due, 'goals', goal.name);
+    }
     return [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
   }
 
   function summary(day) {
-    return [[day.tasks, 'task'], [day.reviews, 'review'], [day.standups, 'standup flag']]
+    return [[day.tasks, 'task'], [day.reviews, 'review'], [day.standups, 'standup flag'],
+      [day.meetings || [], 'meeting'], [day.goals || [], 'goal']]
       .filter(([items]) => items.length)
       .map(([items, label]) => items.length + ' ' + label + (items.length === 1 ? '' : 's')).join(' · ');
   }
@@ -52,7 +60,7 @@ const Reminders = (() => {
     if (!validTime(time)) throw new Error('Choose a local time.');
     const first = new Date(now);
     if (localTime(now) >= time) first.setDate(first.getDate() + 1);
-    return schedule(project, follow.currentDate(first));
+    return schedule(project, follow.currentDate(first), follow.currentDate(now));
   }
 
   // iCalendar TEXT escaping precedes folding at 75 UTF-8 octets, including the continuation space.
@@ -89,6 +97,8 @@ const Reminders = (() => {
         for (const task of day.tasks) details.push('Task: ' + task);
         for (const review of day.reviews) details.push('Review: ' + review);
         for (const task of day.standups) details.push('Raise at standup: ' + task);
+        for (const meeting of day.meetings || []) details.push('Prepare: ' + meeting);
+        for (const goal of day.goals || []) details.push('Check goal: ' + goal);
       }
       lines.push('BEGIN:VEVENT', 'UID:decision-desk-' + (demo ? 'sample-' : 'own-') + date + '@shivamkpr.github.io',
         'DTSTAMP:' + stamp, 'DTSTART:' + date + 'T' + time.replace(':', '') + '00', 'DURATION:PT5M',

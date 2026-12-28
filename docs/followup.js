@@ -5,6 +5,8 @@ const FollowUp = (() => {
   const phases = ['Planned', 'In progress', 'Shipped', 'On hold', 'Stopped'];
   const directions = ['At least', 'At most'];
   const actions = ['Keep', 'Reconsider', 'Stop'];
+  const defaults = { owner: 'Me', focus: 3, minutes: 0, allowance: 30, escalate: 3, stale: 14, reviewDays: 14, audience: 'Team' };
+  const preferences = project => project.preferences || defaults;
   const currentDate = (date = new Date()) => {
     const year = date.getFullYear();
     return [year, date.getMonth() + 1, date.getDate()].map(v => String(v).padStart(2, '0')).join('-');
@@ -14,6 +16,25 @@ const FollowUp = (() => {
     const date = new Date();
     date.setDate(date.getDate() + days);
     return currentDate(date);
+  }
+
+  // The first weekday counts as day one. Step in UTC so a clock change never skips a date.
+  function deadlines(ideas, start) {
+    const date = new Date(start + 'T00:00:00Z');
+    if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() < 1 || date.toISOString().slice(0, 10) !== start) return null;
+    const dates = [];
+    for (const { days } of ideas) {
+      if (!Number.isInteger(days) || days < 1 || days > 365) return null;
+      let left = days;
+      while (left > 0) {
+        if (date.getUTCFullYear() > 9999) return null;
+        const weekday = date.getUTCDay();
+        if (weekday !== 0 && weekday !== 6) left--;
+        if (!left) dates.push(date.toISOString().slice(0, 10));
+        date.setUTCDate(date.getUTCDate() + 1);
+      }
+    }
+    return dates;
   }
 
   function compare(plan, actual) {
@@ -53,6 +74,7 @@ const FollowUp = (() => {
   function latestByIdea(decisions) {
     const latest = new Map();
     decisions.forEach((item, index) => {
+      if (item.kind === 'direct') return;
       if (!latest.has(item.id)) latest.set(item.id, { item, index });
       const entry = latest.get(item.id);
       const result = item.plan?.results.at(-1);
@@ -71,6 +93,12 @@ const FollowUp = (() => {
       if (item.plan?.due) {
         (item.plan.due <= today ? due : upcoming).push({ item, index });
       }
+      if (item.kind === 'direct') {
+        const result = item.plan?.results.at(-1);
+        if (result?.action === 'Reconsider') {
+          reconsider.push({ item, index, change: compare(item.plan, result.actual).delta + ' · ' + result.lesson });
+        }
+      }
     });
     for (const { item, index, result, resultPlan } of latestByIdea(project.decisions).values()) {
       if (!ranking[item.mode].some(idea => idea.id === item.id)) continue;
@@ -85,9 +113,30 @@ const FollowUp = (() => {
     return { due: due.sort(byDate), upcoming: upcoming.sort(byDate), unplanned, changed, reconsider };
   }
 
+  function reviewTasks(project, today = currentDate()) {
+    const linked = new Map();
+    for (const task of project.tasks || []) {
+      if (task.decision === null) continue;
+      if (!linked.has(task.decision)) linked.set(task.decision, []);
+      linked.get(task.decision).push(task);
+    }
+    const rows = [];
+    project.decisions.forEach((item, index) => {
+      if (!item.plan?.due || item.plan.due > today) return;
+      const { due, owner, results } = item.plan;
+      const title = 'Review: ' + item.title;
+      // A review can be rescheduled or its task renamed. A recorded result begins the next round.
+      const existing = linked.get(item.uid)?.find(task => task.reviewRound !== undefined ?
+        task.reviewRound === results.length :
+        task.title.trim().toLowerCase() === title.toLowerCase() && task.due === due);
+      rows.push({ item, index, existing, task: { title, owner, due, status: 'Open', reviewRound: results.length } });
+    });
+    return rows.sort((a, b) => a.task.due.localeCompare(b.task.due));
+  }
+
   function workload(tasks = [], today = currentDate()) {
     const open = tasks.filter(t => t.status !== 'Done').sort((a, b) =>
-      a.due.localeCompare(b.due) || b.id - a.id);
+      a.due.localeCompare(b.due) || a.id - b.id);
     const done = tasks.filter(t => t.status === 'Done').sort((a, b) =>
       b.completed.localeCompare(a.completed) || b.id - a.id);
     return {
@@ -100,10 +149,10 @@ const FollowUp = (() => {
     };
   }
 
-  function blockerLabel(task, today = currentDate()) {
+  function blockerLabel(task, today = currentDate(), threshold = defaults.escalate) {
     // Subtract calendar dates, not local midnights across daylight saving changes.
     const days = Math.max(0, (Date.parse(today) - Date.parse(task.blockedSince)) / 86400000);
-    return (days ? 'Blocked ' + measured(days, 'days') : 'Blocked') + (days > 3 ? ' · Raise at standup' : '');
+    return (days ? 'Blocked ' + measured(days, 'days') : 'Blocked') + (days > threshold ? ' · Raise at standup' : '');
   }
 
   function measured(value, unit) {
@@ -133,16 +182,25 @@ const FollowUp = (() => {
     ].join('\n');
   }
 
-  function taskLine(task, today) {
-    const status = task.blocker ? blockerLabel(task, today) + ': ' + plain(task.blocker) :
+  function taskLine(task, today, threshold) {
+    const status = task.blocker ? blockerLabel(task, today, threshold) + ': ' + plain(task.blocker) :
       task.completed ? 'Done ' + task.completed : task.status;
-    return '- ' + plain(task.title) + ' | ' + plain(task.owner) + ' | Due ' + task.due + ' | ' + status;
+    const plan = !task.completed && task.planned ? ' | Planned ' + task.planned : '';
+    const effort = task.estimate ? ' | ' + task.estimate + ' min' : '';
+    return '- ' + plain(task.title) + ' | ' + plain(task.owner) + ' | Due ' + task.due + plan + effort + ' | ' + status;
   }
 
-  function brief(item, tasks = []) {
-    let base = engine.brief(item);
+  function brief(item, tasks = [], threshold) {
+    let base = item.kind === 'direct' ? [
+      '# Decision: ' + plain(item.title), '',
+      ...(item.sample ? ['Kiln Club demo workspace. The starter data is fictional.', ''] : []),
+      item.date.slice(0, 10) + ' (UTC) | Owner: ' + plain(item.owner), '',
+      '**Why:** ' + plain(item.reason), '',
+      ...(item.option ? ['**Alternative:** ' + plain(item.option), ''] : []),
+      ...(item.measure ? ['**Check:** ' + plain(item.measure), ''] : [])
+    ].join('\n') : engine.brief(item);
     const linked = tasks.filter(t => t.decision === item.uid);
-    if (linked.length) base += ['', '## Delivery tasks (current)', '', ...linked.map(t => taskLine(t)), ''].join('\n');
+    if (linked.length) base += ['', '## Delivery tasks (current)', '', ...linked.map(t => taskLine(t, undefined, threshold)), ''].join('\n');
     const { plan } = item;
     if (!plan) return base;
     return base + [
@@ -165,13 +223,14 @@ const FollowUp = (() => {
     };
     const describe = task => {
       const item = decisions.get(task.decision);
-      return taskLine(task, today) + (item ? ' | ' + item.call + ': ' + plain(item.title) : '');
+      return taskLine(task, today, preferences(project).escalate) + (item ? ' | ' + item.call + ': ' + plain(item.title) : '');
     };
     section('Completed today', work.finished.map(describe));
     section('Blocked', work.blocked.map(describe));
     section('Overdue', work.overdue.filter(t => !t.blocker).map(describe));
     section('Still due today', work.due.filter(t => !t.blocker).map(describe));
-    section('Coming up', work.upcoming.filter(t => !t.blocker).map(describe));
+    section('Planned today, due later', work.upcoming.filter(t => !t.blocker && t.planned === today).map(describe));
+    section('Coming up', work.upcoming.filter(t => !t.blocker && t.planned !== today).map(describe));
     section('Decided today', project.decisions.filter(item => currentDate(new Date(item.date)) === today)
       .map(item => '- ' + item.call + ': ' + plain(item.title) + ' | ' + plain(item.reason)));
     section('Outcomes today', project.decisions.flatMap(item => (item.plan?.results || []).filter(r => r.date === today)
@@ -190,8 +249,8 @@ const FollowUp = (() => {
     return lines.join('\n') + '\n';
   }
 
-  return { phases, directions, actions, currentDate, later, compare, signal, latestByIdea, agenda,
-    workload, blockerLabel, measured, target, brief, dayBrief, capacityBrief };
+  return { phases, directions, actions, preferences, currentDate, later, deadlines, compare, signal, latestByIdea, agenda,
+    workload, reviewTasks, blockerLabel, measured, target, brief, dayBrief, capacityBrief, plain };
 })();
 
 if (typeof module !== 'undefined') module.exports = FollowUp;

@@ -36,6 +36,91 @@ test('discovery keeps a repeated request across members and bounds the scan with
   assert.ok(repeated.every(Insights.pending));
 });
 
+test('grouped routes keep overrides and pre-batch predictions separate from the confirmations', () => {
+  const desk = sampleStudio();
+  const wording = desk.notes[0].text;
+  const rows = [note(wording, 41), note(wording, 42), note(wording, 43), note('Weekend glazing lessons', 44),
+    note('Please offer Weekend glazing lessons', 45), note('Could we have Weekend glazing lessons', 46)];
+  desk.notes.push(...rows);
+  const before = Workspace.backup(desk);
+  const { groups, matches } = Insights.reviewGroups(desk, rows, new Map([[42, 'move'], [43, '']]), 0.3);
+  assert.equal(Workspace.backup(desk), before);
+  const route = id => groups.find(g => g.notes.some(n => n.id === id)).target;
+  assert.deepEqual(rows.map(n => route(n.id)), ['wait', 'move', '', 'new', 'new', 'new']);
+  const draft = groups.find(g => g.target === 'new');
+  assert.equal(draft.summary, 'Weekend glazing lessons');
+  desk.ideas.push({ ...desk.ideas[0], title: draft.title, id: 'idea-47' });
+  for (const row of draft.notes) {
+    Insights.route(row, 'idea-47', matches.get(row.id), 0.3);
+    assert.equal(row.reviews[0].candidate, null);
+  }
+  assert.equal(matches.get(42).suggested, 'wait');
+  assert.equal(Desk.rank(desk).find(idea => idea.id === 'idea-47').reach, 3);
+});
+
+test('grouped review never preselects guesses, reopened notes or prior conflicting and no-fit labels', () => {
+  const desk = sampleStudio();
+  const rows = [note('I need a receipt for the workshop fee, not a refund.', 41), note(desk.notes[0].text, 42),
+    note(desk.notes[1].text, 43), note('Extra lockers', 44)];
+  Insights.route(rows[1], 'wait', null, 0.3);
+  Insights.route(rows[1], 'open', null, 0.3);
+  desk.notes.push(...rows, { ...note(rows[2].text, 45), idea: 'move' }, { ...note('Extra lockers!', 46), parked: true });
+  const { groups, matches } = Insights.reviewGroups(desk, rows, new Map(), 0.3);
+  assert.equal(matches.get(41).suggested, 'split');
+  assert.match(matches.get(43).hold, /Conflicting/);
+  assert.match(matches.get(44).hold, /set aside/);
+  assert.equal(groups.flatMap(g => g.notes).length, rows.length);
+  assert.ok(groups.every(g => !g.target));
+});
+
+test('theme drafts require distinct people, a new title and matching details, not just shared words', () => {
+  const first = note('Weekend glazing lessons', 41);
+  function groups(other, ideas = []) {
+    const notes = [first, { ...note(first.text, 42), ...other }];
+    return Insights.reviewGroups({ notes, ideas }, notes, new Map(), 0.3).groups;
+  }
+  const [draft] = groups({});
+  assert.equal(draft.target, 'new');
+  assert.equal(groups({ person: ' m41 ' })[0].target, '');
+  assert.equal(groups({}, [{ title: ' ' + draft.title.toUpperCase() }])[0].target, '');
+  for (const text of ['No weekend glazing lessons', 'Weekend glazing lessons for 12', 'Weekend glazing lessons without tools']) {
+    assert.ok(groups({ text }).every(group => !group.target && !group.summary));
+  }
+});
+
+test('draft titles preserve the request, including negation, conditions and numbers', () => {
+  const preview = texts => {
+    const notes = texts.map((text, i) => note(text, i + 1));
+    return Insights.reviewGroups({ notes, ideas: [] }, notes, new Map(), 0.3).groups[0];
+  };
+  for (const request of ['Do not send email reminders', 'Quiet mornings after 11',
+    'No more weekend classes', 'Lockers without keys', "Don't charge for clay"]) {
+    const draft = preview([request, request]);
+    assert.equal(draft.title, request);
+    assert.equal(draft.target, 'new');
+  }
+  const majority = preview(['Send email reminders', 'Do not send email reminders', 'Do not send email reminders']);
+  assert.equal(majority.target, '');
+  assert.equal(majority.title, 'Do not send email reminders');
+  assert.deepEqual([...majority.subset.ids], [2, 3]);
+  const mixed = [note('Send email reminders', 1), note('Do not send email reminders', 2)];
+  assert.equal(Insights.discover(mixed).groups[0].title, '');
+  const long = 'Send reminders about the evening classes every week to people on the waitlist, but never by email';
+  assert.equal(preview([long, long]).target, '');
+});
+
+test('mixed requests offer a matching subset, never a default route for dissent or a tied group', () => {
+  const notes = ['Please offer quiet mornings', 'Quiet mornings after 11', 'I need quiet mornings',
+    'No quiet mornings', 'Could we have quiet mornings'].map((text, i) => note(text, i + 1));
+  const preview = rows => Insights.reviewGroups({ notes, ideas: [] }, rows, new Map(), 0.3).groups;
+  const [mixed] = preview(notes);
+  assert.equal(mixed.target, '');
+  assert.equal(mixed.subset.text, 'quiet mornings');
+  assert.deepEqual([...mixed.subset.ids].sort(), [1, 3, 5]);
+  assert.ok(preview(notes.slice(0, 4)).every(g => !g.target && !g.subset));
+  assert.ok(notes.every(Insights.pending));
+});
+
 test('duplicates are scoped to the member and include earlier rows in the batch', () => {
   const original = note('Friday pottery class!');
   const rows = [{ ...original, person: ' m40 ', text: ' FRIDAY  pottery class' },

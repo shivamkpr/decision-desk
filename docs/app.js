@@ -56,9 +56,12 @@ let labFilter = 'all';
 let labMode;
 let tour = 0;
 let shownDay;
-let toastTimer;
+let lastBatch;
 const board = () => app[app.active];
 const decisionAnchor = uid => 'decision-' + app.active + '-' + uid;
+const initiativeAnchor = id => 'initiative-' + app.active + '-' + id;
+const meetingAnchor = id => 'meeting-' + app.active + '-' + id;
+const settings = () => FollowUp.preferences(board());
 const inbox = () => board().notes.filter(Insights.pending);
 const cutoffKey = () => app.active === 'own' ? 'ownCutoff' : 'cutoff';
 const threshold = () => app[cutoffKey()];
@@ -136,7 +139,8 @@ async function save(change, preference) {
     // Background saves are applied by sync, after any newer draft has closed.
     if (preference === 'active') app = { ...latest, mode: app.mode };
     else if (preference === 'mode') app.mode = latest.mode;
-    else if (dialog) app[active] = latest[active];
+    // Preference dialogs leave the rendered desk intact so sync can detect edits on close.
+    else if (dialog && !preference) app[active] = latest[active];
     storageStatus.textContent = storageLabel;
     return true;
   } catch (error) {
@@ -158,10 +162,65 @@ function preference(key, value) {
   return save((project, previous, state) => { state[key] = value; }, key);
 }
 
+async function saveBatch(change, destination, filters) {
+  const desk = app.active;
+  const inDialog = modal.open;
+  const origin = location.hash;
+  let batch;
+  if (!await save((project, previous, state) => {
+    const before = structuredClone(project);
+    const message = change(project, previous, state);
+    batch = { desk, before, after: project, message };
+  })) return;
+  if (desk !== app.active) return;
+  lastBatch = batch;
+  // A background action may finish after the user has moved on or started an editor.
+  if (!inDialog && (modal.open || location.hash !== origin)) {
+    if (!modal.open) render();
+    return;
+  }
+  if (destination === 'today') applyTaskFilters(filters);
+  modal.close();
+  go(typeof destination === 'function' ? destination() : destination);
+  focusPage();
+}
+
+function batchReceipt() {
+  if (!lastBatch) return '';
+  if (lastBatch.desk !== app.active || JSON.stringify(lastBatch.after) !== JSON.stringify(board())) {
+    lastBatch = undefined;
+    return '';
+  }
+  return `<div class="batch-receipt row tools"><p role="status">${esc(lastBatch.message)}</p>
+    <div class="actions"><button class="link" data-action="undo-batch">Undo change</button>
+      <button class="link" data-action="dismiss-batch">Dismiss</button></div></div>`;
+}
+
+async function undoBatch() {
+  const batch = lastBatch;
+  if (!batch || batch.desk !== app.active || writing) return;
+  if (await save(project => {
+    requireCurrent(batch.after, project);
+    Workspace.replace(project, batch.before);
+  })) {
+    lastBatch = undefined;
+    if (view === 'portfolio' && location.hash.startsWith('#initiative-') && !currentRecord('initiative')) go('portfolio');
+    if (view === 'meetings' && location.hash.startsWith('#meeting-') && !currentRecord('meeting')) go('meetings');
+    if (view === 'decisions' && location.hash.startsWith('#decision-') &&
+        !board().decisions.some(d => d.uid && location.hash === '#' + decisionAnchor(d.uid))) go('decisions');
+    flash('Change undone.');
+    main.focus();
+  }
+}
+
 function flash(message) {
-  clearTimeout(toastTimer);
-  $('#toast').textContent = message;
-  toastTimer = setTimeout(() => { $('#toast').textContent = ''; }, 4000);
+  $('#toast-message').textContent = message;
+  $('#toast').hidden = false;
+}
+
+function dismissToast() {
+  $('#toast').hidden = true;
+  $('#toast-message').textContent = '';
 }
 
 function show(title, content) {
@@ -367,33 +426,45 @@ function decisions() {
     }
   }
   const ranks = { value: Desk.rank(board()), reach: Desk.rank(board(), 'reach') };
-  return intro('Decision log', 'Compare results with the original bet. Estimates and quotes stay as they were when you made the call.', askDesk) +
+  const follow = board().decisions.some(item => item.plan?.due && item.plan.due <= shownDay)
+    ? '<button class="primary" data-action="follow-ups">Prepare follow-ups</button>' : '';
+  return intro('Decision log', 'Record a call directly or save ranked evidence from the backlog. Check the result against your original rationale.',
+    (board().ideas.length ? askDesk : '') + follow + '<button class="primary" data-action="direct">+ Record decision</button>') +
     (board().decisions.map((item, i) => {
-      const change = FollowUp.signal(item, ranks[item.mode]);
+      const direct = item.kind === 'direct';
+      const change = !direct && FollowUp.signal(item, ranks[item.mode]);
       const anchor = item.uid ? decisionAnchor(item.uid) : '';
+      const origin = Portfolio.byId(board().meetings, item.meeting);
       return `<article class="paper logged" tabindex="-1" ${anchor ? 'id="' + anchor + '"' : ''}
         ${anchor && location.hash === '#' + anchor ? 'aria-current="location"' : ''}>
       <div class="row"><span class="eyebrow">${item.date.slice(0, 10)} UTC / ${esc(item.call)}</span>
         <div class="actions"><button class="link danger" data-action="remove-decision" data-id="${i}">Delete</button>
         <button class="link" data-action="download" data-id="${i}">Download brief ↓</button></div></div>
       <h2>${esc(item.title)}</h2><p>${esc(item.reason)}</p>
-      <p><b>Measure next:</b> ${esc(item.measure)}</p>
-      <p class="caption">Rank ${item.rank} · ${Desk.formula(item)} = ${score(item.score)}</p>
-      ${item.alternative ? `<p class="caption">Best other option: ${esc(item.alternative.title)} (${score(item.alternative.score)})</p>` : ''}
+      <div class="actions">${initiativeLink(item.initiative)}
+        ${board().initiatives?.length ? `<button class="link" data-action="link-decision" data-id="${i}">${item.initiative ? 'Change initiative' : 'Link initiative'}</button>` : ''}
+        ${origin ? `<a href="#${meetingAnchor(origin.id)}">From ${esc(origin.title)} →</a>` : ''}
+      </div>
+      ${item.measure ? `<p><b>Measure next:</b> ${esc(item.measure)}</p>` : ''}
+      ${direct ? `<p class="caption">Decision owner · ${esc(item.owner)}${item.option ? ' · Alternative: ' + esc(item.option) : ''}</p>` :
+        `<p class="caption">Rank ${item.rank} · ${Desk.formula(item)} = ${score(item.score)}</p>
+        ${item.alternative ? `<p class="caption">Best other option: ${esc(item.alternative.title)} (${score(item.alternative.score)})</p>` : ''}`}
       ${change ? `<p class="delta"><b>Since this decision:</b> ${esc(change)}</p>` : ''}
       ${decisionWork(item, i, board().tasks || [])}
       ${planSummary(item, i)}
       ${board().ideas.some(idea => idea.id === item.id) ? `<button class="link" data-action="inspect" data-id="${esc(item.id)}">Revisit in backlog →</button>` : ''}
-      <details><summary>${count(item.evidence.length, 'source note')}</summary>${item.evidence.map(quote).join('')}</details>
+      ${direct ? '' : `<details><summary>${count(item.evidence.length, 'source note')}</summary>${item.evidence.map(quote).join('')}</details>`}
     </article>`;
     }).join('') || empty('No decisions recorded',
-      'Pick an idea in the backlog, then record what you chose and why.', '<a href="#backlog">Open backlog →</a>'));
+      'Start with a decision and why it matters, or compare ideas in the backlog.', '<a href="#backlog">Open backlog →</a>'));
 }
 
 function render() {
-  const pages = { welcome, today, backlog, inbox: review, evaluation: laboratory, decisions };
+  const pages = { welcome, today, portfolio: portfolioPage, meetings: meetingsPage, weekly: weeklyReview,
+    backlog, inbox: review, evaluation: laboratory, decisions };
   const hash = location.hash.slice(1);
   const next = hash.startsWith('decision-') ? 'decisions' :
+    hash.startsWith('initiative-') ? 'portfolio' : hash.startsWith('meeting-') ? 'meetings' :
     Object.hasOwn(pages, hash) ? hash : app.started === false ? 'welcome' : 'today';
   if (next === 'inbox' && view !== 'inbox') filter = 'open';
   view = next;
@@ -413,7 +484,7 @@ function render() {
   $('#pending').textContent = inbox().length || '';
   $('#workspace').textContent = board().name + ' ▾';
   if (view !== 'inbox') queue = undefined;
-  main.innerHTML = tourGuide() + pages[view]();
+  main.innerHTML = batchReceipt() + tourGuide() + pages[view]();
   if (view === 'inbox') renderQueue();
   if (view === 'evaluation' && labMode === 'sample') evaluateLab();
   if (view === 'evaluation' && labMode === 'reviews') previewReviews(threshold());
@@ -425,10 +496,11 @@ function workspaceDialog() {
     <button data-action="switch" class="primary">${sample ? 'Open my desk' : 'Open Kiln Club'}</button>
     <section class="manage">
       <h3>Manage ${esc(board().name)}</h3>
+      <button data-action="preferences" class="link">Customize desk →</button>
       <p id="inventory" role="status">${inventory(board())}</p>
       <div class="actions"><button data-action="backup" class="secondary">Download backup</button>
         <button data-action="restore" class="secondary">Restore backup</button></div>
-      <p class="note">Use anonymous IDs and nonsensitive notes. Browser data and JSON backups are not encrypted by this app. A backup includes tasks, notes and decision quotes.</p>
+      <p class="note">Use anonymous IDs and nonsensitive notes. Browser data and JSON backups are not encrypted by this app. Backups include meeting notes, task snapshots, quotes and desk preferences.</p>
       <button data-action="reset" class="link danger">${sample ? 'Reset sample' : 'Clear my desk'}</button>
     </section>`);
 }
@@ -462,6 +534,7 @@ function recordDialog() {
   show('Record decision', `<p>${esc(idea.title)}</p>
     <form data-form="record" data-id="${esc(idea.id)}" data-mode="${app.mode}">
       <label>Decision<select name="call">${Workspace.calls.map(call => choice(call, call)).join('')}</select></label>
+      ${board().initiatives?.some(i => !i.archived) ? initiativeField() : ''}
       <label>Why this over the alternatives?<textarea name="reason" maxlength="500" rows="4" required></textarea></label>
       <label class="check"><input type="checkbox" id="start-task"> Add the first task</label>
       <fieldset id="first-task" hidden disabled><legend>Delivery</legend>${taskFields()}</fieldset>
@@ -511,7 +584,11 @@ function download(filename, contents, type) {
 
 function inventory(project) {
   return [count(project.tasks?.length || 0, 'task'), count(project.ideas.length, 'idea'), count(project.notes.length, 'note'),
-    count(project.decisions.length, 'decision')].join(' · ');
+    count(project.decisions.length, 'decision'), count(project.views?.length || 0, 'saved view'),
+    count(project.initiatives?.length || 0, 'initiative'), count(project.goals?.length || 0, 'goal'),
+    count(project.meetings?.length || 0, 'meeting'), count(project.drafts?.length || 0, 'meeting draft'),
+    count(project.formats?.length || 0, 'custom format'),
+    project.preferences ? 'Custom preferences' : 'Default preferences'].join(' · ');
 }
 
 function downloadBackup() {
@@ -624,9 +701,9 @@ function replaceDialog(replacement, reset = false) {
       selected = undefined;
       filter = 'open';
       queue = undefined;
+      lastBatch = undefined;
       delete scenarios[app.active];
-      taskOwner = '';
-      taskView = 'open';
+      resetTaskFilters();
       modal.close();
       flash(reset ? 'Workspace reset.' : 'Backup restored.');
       go('today');
@@ -649,14 +726,13 @@ function removeDialog(kind, id) {
     const decision = board().decisions[Number(id)];
     description = `<b>${esc(decision.call)}: ${esc(decision.title)}</b></p><p>${esc(decision.reason)}</p><p>Tasks stay on Today but lose this link. The original notes and ideas will not change.`;
   }
-  confirmDialog('Delete ' + kind + '?', `<p>${description}</p><p>This cannot be undone.</p>`,
+  confirmDialog('Delete ' + kind + '?', `<p>${description}</p><p>You can undo this until the next desk change or reload. Keep a backup for longer-term recovery.</p>`,
     'Delete ' + kind, async () => {
-      if (!await save((project, previous) => {
+      await saveBatch((project, previous) => {
         requireCurrent(previous, project);
         Workspace.remove(project, kind, id);
-      })) return;
-      modal.close();
-      go(view);
+        return 'Deleted ' + kind + '.';
+      }, view, view === 'today' ? taskFilters() : undefined);
     });
 }
 
@@ -671,20 +747,68 @@ function go(page) {
 
 async function switchBoard(name, start = false, destination = 'today') {
   if (!await preference('active', name)) return;
+  dismissToast();
+  lastBatch = undefined;
   selected = undefined;
   filter = 'open';
   queue = undefined;
-  taskOwner = '';
-  taskView = 'open';
+  resetTaskFilters();
   tour = start && name === 'sample' ? 1 : 0;
   if (tour) app.mode = 'value';
   modal.close();
   go(tour ? 'backlog' : destination);
+  focusPage();
 }
 
 async function act(action, id) {
   switch (action) {
+    case 'dismiss-toast': dismissToast(); break;
+    case 'search': searchDialog(); break;
+    case 'preferences': preferencesDialog(); break;
+    case 'initiative': initiativeDialog(Number(id) || undefined); break;
+    case 'goal': case 'edit-goal': goalDialog(Number(id) || undefined); break;
+    case 'reading': readingDialog(Number(id)); break;
+    case 'initiative-task': taskDialog(null, undefined, Number(id)); break;
+    case 'direct': directDialog(Number(id) || undefined); break;
+    case 'link-decision': linkDecisionDialog(Number(id)); break;
+    case 'brief': initiativeBrief(Number(id)); break;
+    case 'recap': recapDialog(Number(id)); break;
+    case 'prep': prepDialog(Number(id)); break;
+    case 'prep-thread': prepDialog(null, Number(id)); break;
+    case 'capture': captureDialog(Number(id)); break;
+    case 'capture-thread': captureDialog(null, Number(id)); break;
+    case 'resume-capture': resumeCapture(Number(id)); break;
+    case 'discard-capture': discardCapture(Number(id)); break;
+    case 'format': formatDialog(Number(id) || undefined); break;
+    case 'schedule-meeting': scheduleMeetingDialog(Number(id)); break;
+    case 'shortcuts': shortcutsDialog(); break;
+    case 'save-view': savedViewDialog(); break;
+    case 'manage-view': savedViewDialog(Number(id)); break;
+    case 'clear-tasks':
+      resetTaskFilters();
+      render();
+      $('#find-task').focus();
+      break;
+    case 'focus-tasks':
+      resetTaskFilters();
+      taskScope = id || 'today';
+      go('today');
+      break;
+    case 'blocked-tasks':
+      resetTaskFilters();
+      taskView = 'blocked';
+      go('today');
+      break;
+    case 'week-brief': weekBriefDialog(); break;
+    case 'undo-batch': await undoBatch(); break;
+    case 'dismiss-batch':
+      lastBatch = undefined;
+      $('.batch-receipt')?.remove();
+      main.focus();
+      break;
+    case 'group-review': groupReviewDialog(); break;
     case 'start': await switchBoard(id, true); break;
+    case 'portfolio-demo': await switchBoard('sample', false, 'portfolio'); break;
     case 'open-decision': await switchBoard(id, false, location.hash.slice(1)); break;
     case 'tour':
       tour = Number(id);
@@ -697,6 +821,9 @@ async function act(action, id) {
       capacityDialog();
       break;
     case 'task': taskDialog(id); break;
+    case 'paste-tasks': pasteTasksDialog(); break;
+    case 'follow-ups': followUpsDialog(); break;
+    case 'plan-day': planDayDialog(); break;
     case 'linked-task': taskDialog(null, Number(id)); break;
     case 'task-date': modal.querySelector('[name=taskDue]').value = FollowUp.later(Number(id)); break;
     case 'task-view':
@@ -760,7 +887,7 @@ async function act(action, id) {
     case 'result': resultDialog(Number(id)); break;
     case 'download': {
       const item = board().decisions[Number(id)];
-      download('decision-' + item.date.replace(/\D/g, '') + '.md', FollowUp.brief(item, board().tasks), 'text/markdown');
+      download('decision-' + item.date.replace(/\D/g, '') + '.md', FollowUp.brief(item, board().tasks, settings().escalate), 'text/markdown');
       break;
     }
     case 'compare':
@@ -786,12 +913,17 @@ async function act(action, id) {
       $('.toggle [aria-pressed=true]').focus({ preventScroll: true });
       break;
     case 'about':
-      show('How the desk works', `<p>Start with Kiln Club, a fictional pottery studio. Or switch to My desk for a blank workspace.</p>
+      show('How the desk works', `<p>Explore Kiln Club, a fictional pottery studio. Your own work stays separate in My desk.</p>
+        <h3>Prepare for a conversation</h3>
+        <p>In Portfolio, open an initiative and choose Prepare meeting. See what changed since the last session. Capture decisions, questions and actions together, or save a draft to finish later.</p>
+        <h3>Follow through</h3>
+        <p>Use Today to plan work and review outcomes. Completing a task doesn’t change a goal. Log a reading in Portfolio and choose an audience for your brief.</p>
+        <p>Customize desk sets your planning limits, owner and review dates. Create reusable agendas under Meetings.</p>
         <h3>Rank ideas</h3>
         <p>Reach counts distinct member IDs per idea. Value per day multiplies reach by estimated impact (1 to 3), then divides by estimated work days. Ties favor reach, then less effort, then ID.</p>
         <p>These are points, not revenue or forecasts. One repeated request counts once. Different ideas can help the same member.</p>
         <h3>Review the evidence</h3>
-        <p>Use the inbox to confirm, reassign or set aside each suggestion. Change the cutoff in Model lab. A saved decision records the evidence even if you move it later.</p>
+        <p>Use Inbox to confirm, reassign or set aside each suggestion. Ranked decisions keep their original evidence. For decisions without customer feedback, use Record decision in the decision log.</p>
         <button class="primary" data-action="close">Back to desk</button>`);
       break;
     case 'lab-help':
@@ -811,6 +943,12 @@ $('.skip').addEventListener('click', event => {
 });
 
 document.addEventListener('keydown', event => {
+  if (!modal.open && !event.repeat && !event.isComposing && (event.ctrlKey || event.metaKey) &&
+      !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    searchDialog();
+    return;
+  }
   if (view === 'welcome' || modal.open || event.repeat || event.isComposing ||
       event.target.matches('input, select, textarea, [contenteditable]')) return;
   if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
@@ -825,7 +963,10 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('input', event => {
-  if (event.target.id === 'find-note') {
+  if (event.target.id === 'find-task') {
+    taskQuery = event.target.value;
+    renderTaskResults();
+  } else if (event.target.id === 'find-note') {
     searchQueue();
   } else if (event.target.id === 'cutoff') {
     evaluateLab(Number(event.target.value) / 100);
@@ -841,8 +982,20 @@ document.addEventListener('change', async event => {
   }
   if (event.target.id === 'task-owner') {
     taskOwner = event.target.value;
+    renderTaskResults();
+  }
+  if (['task-scope', 'task-priority', 'task-sort'].includes(event.target.id)) {
+    if (event.target.id === 'task-scope') taskScope = event.target.value;
+    if (event.target.id === 'task-priority') taskPriority = event.target.value;
+    if (event.target.id === 'task-sort') taskSort = event.target.value;
+    renderTaskResults();
+  }
+  if (event.target.id === 'saved-task-view') {
+    const saved = board().views?.find(v => v.id === Number(event.target.value));
+    if (saved) applyTaskFilters(saved.filters, saved.id);
+    else resetTaskFilters();
     render();
-    $('#task-owner')?.focus({ preventScroll: true });
+    $('#saved-task-view').focus({ preventScroll: true });
   }
   if (event.target.id === 'note-source') searchQueue();
   if (event.target.id === 'select-all') {
@@ -881,6 +1034,7 @@ document.addEventListener('submit', async event => {
   data.delete('include');
   for (const [name, value] of data.entries()) {
     if (form.dataset.form === 'result' && name === 'due' && !value) continue;
+    if (['taskPlanned', 'initiative'].includes(name) && !value) continue;
     if (!value.trim()) {
       const input = form.elements.namedItem(name);
       input.setCustomValidity('Enter more than spaces.');
@@ -890,6 +1044,7 @@ document.addEventListener('submit', async event => {
     data.set(name, value.trim());
   }
   const kind = form.dataset.form;
+  const rendered = kind === 'link' ? queue.project : null;
   const rowIndex = kind === 'link' ? [...main.querySelectorAll('.review form')].indexOf(form) : -1;
   const active = app.active;
   const cutoff = threshold();
@@ -897,6 +1052,7 @@ document.addEventListener('submit', async event => {
     kind === 'theme' ? 'backlog' : view;
   let message;
   let nextSelection = selected;
+  if (kind === 'task' && (view === 'portfolio' || view === 'meetings')) destination = location.hash.slice(1);
   const saved = await save((project, previous, state) => {
     if (kind === 'task') {
       const task = saveTask(project, previous, id ? Number(id) : null, data);
@@ -949,22 +1105,20 @@ document.addEventListener('submit', async event => {
       }
     } else if (kind === 'link') {
       const note = project.notes.find(note => note.id === Number(id));
-      requireCurrent(previous.notes.find(note => note.id === Number(id)), note);
+      requireCurrent(rendered.notes.find(note => note.id === Number(id)), note);
       const target = data.get('target');
       const idea = project.ideas.find(idea => idea.id === target);
-      requireCurrent(previous.ideas.find(idea => idea.id === target), idea);
-      const match = Insights.pending(note) ? Insights.reviewer(previous.notes)(note.text, cutoff) : null;
+      requireCurrent(rendered.ideas.find(idea => idea.id === target), idea);
+      const match = Insights.pending(note) ? Insights.reviewer(rendered.notes)(note.text, cutoff) : null;
       Insights.route(note, target, match, cutoff);
       nextSelection = note.idea;
       message = idea ? 'Linked to ' + idea.title : note.parked ? 'Note set aside.' : 'Returned to the inbox.';
     } else if (kind === 'record') {
-      requireCurrent(previous.ideas, project.ideas);
-      requireCurrent(previous.notes.filter(note => note.idea), project.notes.filter(note => note.idea));
+      requireRankingInputs(previous, project);
       nextSelection = id;
-      const item = Desk.record(project, id, form.dataset.mode, data.get('call'), data.get('reason'), active === 'sample');
+      const item = Workspace.addDecision(project, id, form.dataset.mode, data.get('call'), data.get('reason'));
+      if (data.get('initiative')) Workspace.assignDecision(project, item, checkedInitiative(project, previous, data.get('initiative')));
       if (data.has('target')) item.plan = makePlan(data);
-      for (const quote of item.evidence) delete quote.reviews;
-      project.decisions.unshift(item);
       if (data.has('taskTitle')) saveTask(project, previous, null, data, item);
       message = data.has('taskTitle') ? 'Decision saved. Task added to Today.' : 'Decision recorded.';
     } else if (kind === 'plan' || kind === 'result') {
@@ -984,8 +1138,8 @@ document.addEventListener('submit', async event => {
     }
   });
   if (!saved) return;
-  if (kind === 'task' || (kind === 'record' && data.has('taskTitle'))) {
-    taskOwner = '';
+  if ((kind === 'task' && !id) || (kind === 'record' && data.has('taskTitle'))) {
+    resetTaskFilters();
     taskView = data.get('taskStatus') === 'Done' ? 'done' : 'open';
   }
   if (kind === 'link') {
@@ -1025,7 +1179,8 @@ window.addEventListener('hashchange', () => {
 });
 
 function refreshDay() {
-  if (!modal.open && !document.hidden && shownDay !== FollowUp.currentDate() && ['today', 'decisions'].includes(view)) render();
+  if (!modal.open && !document.hidden && shownDay !== FollowUp.currentDate() &&
+      ['today', 'weekly', 'decisions', 'portfolio', 'meetings'].includes(view)) render();
   checkReminders();
 }
 document.addEventListener('visibilitychange', refreshDay);

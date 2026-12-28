@@ -1,5 +1,7 @@
 'use strict';
 
+const defaultMeasure = 'Share of affected members who report the issue is resolved';
+
 function themeStrip() {
   const pending = inbox();
   if (!pending.length) return '';
@@ -8,12 +10,12 @@ function themeStrip() {
   const extra = pending.length > examined ? ` Showing the newest ${examined} pending notes.` : '';
   return `<section class="paper themes">
     <div class="row tools"><h2>${groups.length ? count(groups.length, 'possible theme') : 'Start with a quote'}</h2>
-      ${groups.length ? '<button class="link" data-action="discover">Review all themes →</button>' : ''}</div>
+      ${groups.length ? '<button class="link" data-action="discover">Browse individual themes →</button>' : ''}</div>
     <p class="note">${groups.length ?
       `Shared terms, not confirmed labels. ${unmatched} ungrouped. Review a group before it counts.` :
       'No strong group yet. Pick a note below to draft your first idea.'}${extra}</p>
     <div class="actions">${groups.slice(0, 4).map((group, i) =>
-      `<button class="secondary" data-action="theme" data-id="${i}">${esc(group.title)} · ${group.notes.length}</button>`).join('')}
+      `<button class="secondary" data-action="theme" data-id="${i}">${esc(group.title || 'Shared: ' + group.topic)} · ${group.notes.length}</button>`).join('')}
       ${!groups.length ? `<button class="secondary" data-action="from-note" data-id="${pending[0].id}">Create from note ${pending[0].id} →</button>` : ''}</div>
     ${passes ? `<details><summary>How these groups were found</summary>
       <p>Scanned ${count(examined, 'pending note')} in ${passes === 1 ? 'one pass' : 'two passes'}. Each group needs at least two notes with a shared term.
@@ -25,14 +27,14 @@ function discoverDialog() {
   const search = Insights.discover(inbox());
   show('Discover themes', `<p>Review the source notes. Accept a group as a new idea or link it to an existing one.</p>
     <div class="theme-list">${search.groups.map((group, index) =>
-      `<button class="secondary" data-action="theme" data-id="${index}">${esc(group.title)} · ${count(group.notes.length, 'note')} →</button>`).join('')}</div>
+      `<button class="secondary" data-action="theme" data-id="${index}">${esc(group.title || 'Shared: ' + group.topic)} · ${count(group.notes.length, 'note')} →</button>`).join('')}</div>
     <p class="note">${search.examined} checked · ${search.unmatched} ungrouped. ${search.groups.length ? 'Unmatched' : 'Individual'} notes can become ideas too.</p>
     <button class="link" data-action="open-inbox">Review individual notes →</button>`);
 }
 
 function themeDialog(index, noteId) {
   const group = noteId ? { notes: inbox().filter(note => note.id === noteId) } : Insights.discover(inbox()).groups[index];
-  const title = group.title || Insights.draftTitle(group.notes[0].text);
+  const title = group.title ?? Insights.draftTitle(group.notes[0].text);
   const used = board().ideas.find(idea => idea.title.toLowerCase() === title.toLowerCase());
   show(noteId ? 'From quote to idea' : 'Review theme', `<p>${group.shared ?
     'Shared terms: <b>' + esc(group.shared.join(', ')) + '</b>. Select only notes that express the same need.' :
@@ -45,12 +47,12 @@ function themeDialog(index, noteId) {
       </select></label>
       <fieldset id="draft-idea">
         <legend>Editable estimate · not inferred from demand</legend>
-        <label>Idea<input name="title" value="${esc(title)}" maxlength="72" required></label>
+        <label>Idea<input name="title" value="${esc(title)}" placeholder="Name the request in the selected quotes" maxlength="72" required></label>
         <div class="fields">
           <label>Impact<select name="impact">${['Convenience', 'Friction removed', 'Blocker removed'].map((name, i) => choice(i + 1, (i + 1) + ' · ' + name, 2)).join('')}</select></label>
           <label>Effort in days<input name="days" type="number" min="1" max="365" step="1" value="2" required></label>
         </div>
-        <label>Measure next<textarea name="measure" maxlength="180" rows="2" required>Share of affected members who report the issue is resolved</textarea></label>
+        <label>Measure next<textarea name="measure" maxlength="180" rows="2" required>${defaultMeasure}</textarea></label>
       </fieldset>
       <button class="primary" id="accept-theme">Confirm links</button>
     </form>`);
@@ -142,7 +144,8 @@ function renderQueue() {
   results.innerHTML = (filter === 'open' ? `<div class="row tools batch-tools">
     <label class="check"><input id="select-all" type="checkbox">Select all ${total} ${query || source ? 'matching' : 'pending'}</label>
     <span class="caption" id="batch-count" role="status"></span>
-    <button class="secondary" data-action="batch-review" id="review-batch">Review selected</button>
+    <div class="actions"><button class="secondary" data-action="batch-review" id="review-batch">Review selected</button>
+      <button class="primary" data-action="group-review" id="review-groups">Review groups</button></div>
   </div>` : '') + matches.slice(start, end).map(note => reviewCard(note, predict, linked)).join('') +
     (total > notePageSize ? `<div class="actions page-end">${pageButtons(start, end, total)}</div>` : '');
   if (filter === 'open') selectBatch();
@@ -157,11 +160,168 @@ function selectBatch() {
   const picked = queue.picks.size;
   $('#batch-count').textContent = picked + ' selected' + (picked ? ' · Filtering clears selection' : '');
   $('#review-batch').disabled = !picked;
+  $('#review-groups').textContent = picked ? 'Group selected' : 'Review groups';
   $('#select-all').checked = picked === queue.matches.length;
   $('#select-all').indeterminate = picked > 0 && picked < queue.matches.length;
 }
 
+function groupReviewDialog() {
+  const project = queue.project;
+  const cutoff = threshold();
+  const selectedRows = queue.picks.size ? queue.matches.filter(n => queue.picks.has(n.id)) : queue.matches;
+  const rows = selectedRows.slice(0, Workspace.batchLimit);
+  if (!rows.length) return;
+  const { groups, matches } = Insights.reviewGroups(project, rows, queue.edits, cutoff);
+  const options = project.ideas.map(i => choice(i.id, i.title)).join('');
+  const groupRow = (group, i) => {
+    const { notes, why, suggestion, title, subset } = group;
+    const texts = group.summary ? [group.summary] : [...new Set(notes.filter(n => !subset?.ids.has(n.id)).map(n => n.text))];
+    const draft = title ?? (texts.length === 1 ? Insights.draftTitle(notes[0].text) : '');
+    const people = new Set(notes.map(n => n.person.trim().toLowerCase()));
+    return `<section class="route-group" data-group="${i}">
+      <div class="route-copy">
+        <span class="caption">${esc(why)} · ${count(people.size, 'member')}</span>
+        ${subset ? `<p><b>${subset.ids.size} match:</b> ${esc(subset.text)}</p>` : ''}
+        ${texts.map(t => `<p>${subset ? '<b class="danger">Differs:</b> ' : ''}${esc(t)}</p>`).join('')}
+        <details><summary><span class="group-size"></span> · inspect or exclude</summary>
+          ${notes.map(n => `<label class="check"><input type="checkbox" value="${n.id}" checked>
+            <span><b>${esc(n.person)} · ${n.source} · #${n.id}</b><br>${esc(n.text)}</span></label>`).join('')}
+        </details>
+      </div>
+      <div class="route-edit">
+        <label><select aria-label="Destination for group ${i+1}">
+          ${choice('', 'Keep pending')}${choice('new', 'Create idea')}${options}${choice('park', 'Set aside')}
+        </select></label>
+        ${suggestion && !group.target ? `<button type="button" class="link" data-suggestion="${esc(suggestion)}">Use suggestion: ${esc(ideaName(suggestion, project))}</button>` : ''}
+        ${subset ? `<button type="button" class="link" data-matches>Draft from ${subset.ids.size} matches only</button>` : ''}
+        <fieldset hidden disabled>
+          <details ${draft ? '' : 'open'}><summary>Edit idea &amp; estimates</summary>
+            <label>Idea title<input name="title" required maxlength="72" value="${esc(draft)}"></label>
+            <div class="fields"><label>Impact<select name="impact">${[1,2,3].map(n => choice(n,n,2)).join('')}</select></label>
+            <label>Days<input name="days" type="number" min="1" max="365" step="1" value="2" required></label></div>
+            <label>Measure<textarea name="measure" maxlength="180" rows="2" required>${defaultMeasure}</textarea></label>
+          </details>
+        </fieldset>
+      </div>
+    </section>`;
+  };
+  // Every proposed change is visible up front. Page in only the groups that will stay pending.
+  const first = Math.max(notePageSize, groups.filter(g => g.target || g.subset).length);
+  show('Review groups', `<div class="batch-sheet">
+    <p>${selectedRows.length > rows.length ? 'First ' + rows.length + ' of ' + selectedRows.length : rows.length} ${queue.picks.size ? 'selected' : 'matching'} ${selectedRows.length === 1 ? 'note' : 'notes'} · ${count(groups.length, 'group')}. Inspect a group for the original quotes.</p>
+    <p class="note">Review drafts before confirming. New ideas start at impact 2 and 2 days.</p>
+    <div class="sheet-list" tabindex="0" aria-label="Proposed routes">
+      ${groups.slice(0, first).map(groupRow).join('')}
+      <button class="link" id="more-groups" hidden></button>
+    </div>
+    <div class="sheet-end row tools"><p id="route-summary" role="status"></p>
+      <div class="actions"><button class="secondary" data-action="close">Cancel</button>
+      <button class="primary" id="save-groups">Confirm routes</button></div></div>
+  </div>`);
+  function bindRoute(block) {
+    const i = Number(block.dataset.group);
+    const select = block.querySelector('select');
+    const fields = block.querySelector('fieldset');
+    const title = fields.elements.namedItem('title');
+    title.oninput = () => {
+      const name = title.value.trim();
+      select.options[1].textContent = name ? 'New: ' + name : 'Create idea…';
+    };
+    title.oninput();
+    select.value = groups[i].target;
+    const use = block.querySelector('[data-suggestion]');
+    if (use) use.onclick = () => { select.value = use.dataset.suggestion; update(); };
+    const boxes = [...block.querySelectorAll('[type=checkbox]')];
+    const matching = block.querySelector('[data-matches]');
+    if (matching) matching.onclick = () => {
+      for (const box of boxes) box.checked = groups[i].subset.ids.has(Number(box.value));
+      select.value = 'new';
+      update();
+      select.focus({ preventScroll: true });
+    };
+    return { block, select, fields, boxes, matching };
+  }
+  const routes = [...modal.querySelectorAll('.route-group')].map(bindRoute);
+  const more = $('#more-groups');
+  more.onclick = () => {
+    const offset = routes.length;
+    for (const group of groups.slice(offset, offset + notePageSize)) {
+      more.insertAdjacentHTML('beforebegin', groupRow(group, routes.length));
+      routes.push(bindRoute(more.previousElementSibling));
+    }
+    update();
+    routes[offset].select.focus();
+  };
+  const button = $('#save-groups');
+  function update() {
+    const left = groups.length - routes.length;
+    more.hidden = !left;
+    more.textContent = 'Show ' + count(Math.min(notePageSize, left), 'pending group') + ' · ' + left + ' remaining';
+    let total = 0, created = 0;
+    for (const { block, select, fields, boxes, matching } of routes) {
+      const n = boxes.filter(b => b.checked).length;
+      if (matching) matching.hidden = !!select.value || n !== boxes.length;
+      block.querySelector('.group-size').textContent = n === boxes.length ? count(n, 'note') : n + ' of ' + count(boxes.length, 'note');
+      fields.disabled = fields.hidden = select.value !== 'new' || !n;
+      if (!fields.disabled) created++;
+      if (select.value) total += n;
+    }
+    $('#route-summary').textContent = count(created, 'new idea') + ' · ' + (rows.length - total) + ' stay pending';
+    button.textContent = 'Confirm ' + count(total, 'note');
+    button.disabled = !total;
+  }
+  modal.querySelector('.sheet-list').onchange = update;
+  modal.querySelector('.sheet-list').focus({ preventScroll: true });
+  update();
+  button.onclick = async () => {
+    const changes = [];
+    const used = new Set(project.ideas.map(i => i.title.trim().toLowerCase()));
+    for (const { select, fields, boxes } of routes) {
+      const ids = boxes.filter(b => b.checked).map(b => Number(b.value));
+      if (!select.value || !ids.length) continue;
+      const row = { ids, target: select.value };
+      if (row.target === 'new') {
+        for (const field of fields.elements) {
+          if (!field.validity.valid || !field.value.trim()) {
+            const details = field.closest('details');
+            if (details) details.open = true;
+            field.focus();
+            reportError('Check the idea title, estimate and measure.');
+            return;
+          }
+        }
+        const title = fields.elements.namedItem('title');
+        const name = title.value.trim().toLowerCase();
+        if (used.has(name)) {
+          title.closest('details').open = true;
+          title.focus();
+          reportError('Choose a different title or link to the existing idea: ' + title.value.trim());
+          return;
+        }
+        used.add(name);
+        row.idea = { title: title.value.trim(), measure: fields.elements.namedItem('measure').value.trim(),
+          impact: Number(fields.elements.namedItem('impact').value), days: Number(fields.elements.namedItem('days').value) };
+      }
+      changes.push(row);
+    }
+    if (!changes.length) return;
+    const n = changes.reduce((sum,row) => sum + row.ids.length, 0);
+    await saveBatch((latest, _, state) => {
+      requireReviewInputs(project, latest, cutoff, state[cutoffKey()]);
+      const byId = new Map(latest.notes.map(note => [note.id, note]));
+      for (const row of changes) {
+        const target = row.idea ? 'idea-' + Workspace.nextId(latest) : row.target;
+        if (row.idea) latest.ideas.push({ id: target, ...row.idea });
+        if (target !== 'park' && !latest.ideas.some(idea => idea.id === target)) throw new DeskError('Choose a current destination.');
+        for (const id of row.ids) Insights.route(byId.get(id), target, matches.get(id), cutoff);
+      }
+      return 'Reviewed ' + count(n, 'note') + ' · ' + count(changes.filter(r => r.idea).length, 'new idea') + '.';
+    }, inbox().length === n && changes.some(row => row.target !== 'park') ? 'backlog' : 'inbox');
+  };
+}
+
 function batchDialog() {
+  const source = queue.project;
   const cutoff = threshold();
   const chosen = queue.matches.filter(note => queue.picks.has(note.id)).map(note => ({
     note, target: queue.edits.get(note.id) ?? queue.predict(note.text, cutoff).suggested
@@ -169,7 +329,7 @@ function batchDialog() {
   if (!chosen.length) return;
   show('Review selected notes', `<p>Confirm each destination below or choose a single destination for the whole batch.</p>
     <label>Route ${count(chosen.length, 'note')}<select id="batch-destination">
-      ${choice('', 'Use individual choices')}${board().ideas.map(i => choice(i.id, i.title)).join('')}${choice('park', 'Set aside · no fit')}
+      ${choice('', 'Use individual choices')}${source.ideas.map(i => choice(i.id, i.title)).join('')}${choice('park', 'Set aside · no fit')}
     </select></label>
     <ol class="preview batch" tabindex="0"></ol>
     <p id="batch-help" class="note" role="status"></p>
@@ -184,15 +344,15 @@ function batchDialog() {
     $('#batch-help').textContent = missing ? 'Choose a destination for ' + count(missing, 'note') + ' before confirming.' :
       'Only these notes will change. No other suggestions will be accepted.';
     modal.querySelector('ol').innerHTML = rows.map(({ note, target }) =>
-      `<li><b>${esc(note.person)} → ${!target ? 'Choose an idea' : esc(ideaName(target))}</b><p>${esc(note.text)}</p></li>`).join('');
+      `<li><b>${esc(note.person)} → ${!target ? 'Choose an idea' : esc(ideaName(target, source))}</b><p>${esc(note.text)}</p></li>`).join('');
   };
   destination.onchange = preview;
   preview();
   $('#commit-batch').onclick = async () => {
     const rows = targets();
-    if (!await save((project, previous, state) => {
-      requireReviewInputs(previous, project, cutoff, state[cutoffKey()]);
-      const review = Insights.reviewer(previous.notes);
+    if (!await save((project, _, state) => {
+      requireReviewInputs(source, project, cutoff, state[cutoffKey()]);
+      const review = Insights.reviewer(source.notes);
       const byId = new Map(project.notes.map(note => [note.id, note]));
       for (const { note, target } of rows) {
         const current = byId.get(note.id);

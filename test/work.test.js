@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { sampleStudio } = require('../docs/sample.js');
 const Workspace = require('../docs/workspace.js');
+const Planner = require('../docs/planner.js');
 const Desk = require('../docs/engine.js');
 const FollowUp = require('../docs/followup.js');
 const Reminders = require('../docs/reminders.js');
@@ -31,6 +32,96 @@ test('a task follows one exact decision across reordering, backup, and deleting 
   assert.equal(copy.tasks.find(t => t.id === task.id).decision, null);
   assert.equal(copy.tasks[0].decision, copy.decisions[0].uid);
   assert.doesNotThrow(() => Workspace.backup(copy));
+});
+
+test('task paste keeps line numbers and defaults, skips checked boxes and flags only open repeats', () => {
+  const tasks = [inputs, { ...inputs, title: 'Survey members', status: 'Done' }];
+  const raw = '\n- [ ] Check occupancy\r\n* [X] Sent\n1. Survey members\n+ SURVEY MEMBERS\t sam \n2) Book room\tPat\t2028-02-29';
+  const { checked, rows } = Workspace.taskList(raw, 'Sam', today, tasks);
+  assert.equal(checked, 1);
+  assert.deepEqual(rows.map(r => r.duplicate), [true, false, true, false]);
+  assert.deepEqual(rows[0].task, inputs);
+  assert.deepEqual(rows.at(-1).task, { title: 'Book room', owner: 'Pat', due: '2028-02-29', status: 'Open' });
+  for (const bad of ['Test\t\t2026-02-29', '\tPat\t2026-03-11', 'Test\tPat\t2026-03-11\tOther', '- [ ]', 'a'.repeat(141)]) {
+    assert.throws(() => Workspace.taskList('First\n\n' + bad, 'Sam', today), /Line 3/);
+  }
+  const batch = 'Task\n'.repeat(500);
+  assert.equal(Workspace.taskList(batch, 'Sam', today).rows.length, 500);
+  assert.throws(() => Workspace.taskList(batch + 'One more', 'Sam', today), /Line 501/);
+});
+
+test('spreadsheet tasks preserve quoted fields and reject split cells before assigning defaults', () => {
+  const parse = text => Workspace.taskList('First task\r\n' + text, 'Me', today);
+  const { rows } = parse('"Order ""blue"" clay"\t"Sam"\t"2027-01-15"');
+  assert.deepEqual(rows[1].task, { ...inputs, title: 'Order "blue" clay', due: '2027-01-15' });
+  for (const row of ['"Order clay\nfor January"\tSam\t2027-01-15', 'Order clay\t"Sam\r\nLee"\t2027-01-15',
+    '"Check\tstock"\tSam', '"Missing closing quote', '"Order ""clay""\rfor January"\tSam']) {
+    assert.throws(() => parse(row), /Line 2/);
+  }
+});
+
+test('pasted work keeps its order in storage, suggested day plans and the handoff', () => {
+  const desk = sampleStudio();
+  const later = Workspace.putTask(desk, null, { ...inputs, due: '2026-03-10' });
+  const steps = ['Outline', 'Draft', 'Review', 'Publish'];
+  const { rows } = Workspace.taskList(steps.map((step, i) => (i + 1) + '. ' + step).join('\n'), 'Me', today);
+  Workspace.addTasks(desk, rows);
+  const saved = Workspace.restore(Workspace.backup(desk), desk.name);
+  assert.deepEqual(saved.tasks.map(t => t.title), [...steps, later.title]);
+  const { ready, picks } = Planner.dayPlan(saved, today);
+  assert.deepEqual(ready.filter(t => picks.has(t.id)).map(t => t.title), steps.slice(0, 3));
+  assert.match(FollowUp.dayBrief(saved, today), /Outline.*Draft.*Review.*Publish/s);
+});
+
+test('roadmap weekdays include the first working day and never roll out of the supported calendar', () => {
+  const schedule = (date, ...days) => FollowUp.deadlines(days.map(days => ({ days })), date);
+  assert.deepEqual(schedule('2026-12-31', 2, 1, 5), ['2027-01-01', '2027-01-04', '2027-01-11']);
+  assert.deepEqual(schedule('2028-02-26', 1, 1, 1), ['2028-02-28', '2028-02-29', '2028-03-01']);
+  for (const start of ['0000-01-03', '2026-02-29', '9999-12-31', '']) assert.equal(schedule(start, 2), null);
+  assert.equal(schedule(today, 1.5), null);
+});
+
+test('a roadmap decision snapshots confirmed quotes without copying or deleting their review histories', () => {
+  const desk = sampleStudio();
+  const row = desk.notes[22];
+  Insights.route(row, 'wait', Insights.reviewer(desk.notes)(row.text, 0.3), 0.3);
+  const item = Workspace.addDecision(desk, 'wait', 'value', 'Build', 'Fits this week');
+  const task = Workspace.putTask(desk, null, inputs, item);
+  const quote = item.evidence.find(n => n.id === row.id);
+  assert.equal(row.reviews.length, 1);
+  assert.ok(!Object.hasOwn(quote, 'reviews'));
+  row.text = 'Revised';
+  const copy = Workspace.restore(Workspace.backup(desk), desk.name);
+  assert.notEqual(quote.text, row.text);
+  assert.equal(copy.decisions[0].uid, task.decision);
+  assert.equal(copy.decisions[0].reach, 5);
+});
+
+test('follow-ups track an exact decision and round through renames, completion, rescheduling and relinking', () => {
+  const desk = sampleStudio();
+  const plan = { owner: 'Sam', phase: 'Planned', due: today, direction: 'At least', target: 20, unit: '%', results: [] };
+  const older = decision(desk), other = decision(desk);
+  older.plan = plan;
+  other.plan = { ...plan, due: '2026-03-10', results: [] };
+  desk.decisions.push(other, older);
+  const [row] = FollowUp.reviewTasks(desk, today);
+  assert.equal(row.item, older);
+  const created = Workspace.putTask(desk, null, row.task, older);
+  Workspace.putTask(desk, created.id, { ...inputs, title: 'New name', status: 'Done' }, older, today);
+  plan.due = '2026-03-08';
+  const copy = Workspace.restore(Workspace.backup(desk), desk.name);
+  assert.equal(FollowUp.reviewTasks(copy, today)[0].existing.id, created.id);
+  plan.results.push({ date: today, actual: 25, phase: 'Shipped', action: 'Keep', lesson: 'Measure again' });
+  const [next, separate] = FollowUp.reviewTasks(desk, '2026-03-10');
+  assert.ok(!next.existing && !separate.existing);
+  const current = Workspace.putTask(desk, null, next.task, older);
+  assert.equal(FollowUp.reviewTasks(desk, today)[0].existing.id, current.id);
+  const relinked = Workspace.putTask(desk, current.id, current, other);
+  assert.ok(!Object.hasOwn(relinked, 'reviewRound'));
+  assert.ok(FollowUp.reviewTasks(desk, '2026-03-10').every(r => !r.existing));
+  Workspace.remove(desk, 'decision', 1);
+  assert.ok(!Object.hasOwn(desk.tasks.find(t => t.id === created.id), 'reviewRound'));
+  assert.doesNotThrow(() => Workspace.backup(desk));
 });
 
 test('blocked time survives edits, flags only after three calendar days and resets on reopening', () => {
@@ -91,6 +182,55 @@ test('legacy restores clear newer tasks, keep the ID watermark and reject broken
   Workspace.replace(board, Workspace.restore(old, board.name));
   assert.equal(FollowUp.workload(board.tasks).open.length, 0);
   assert.ok(Workspace.putTask(board, null, inputs).id > task.id);
+});
+
+test('planning metadata survives edits, status toggles and backup without moving deadlines', () => {
+  const board = sampleStudio();
+  const task = Workspace.putTask(board, null, { ...inputs, planned: '2026-03-08', priority: 1, estimate: 45 }, null, today);
+  const metadata = value => [value.planned, value.priority, value.estimate, value.due];
+  assert.deepEqual(metadata(task), ['2026-03-08', 1, 45, today]);
+  const edited = Workspace.putTask(board, task.id, { ...inputs, title: 'Check revised occupancy' }, null, today);
+  assert.deepEqual(metadata(edited), metadata(task));
+  const completed = Workspace.putTask(board, task.id, { ...inputs, status: 'Done' }, null, today);
+  assert.equal(completed.completed, today);
+  assert.deepEqual(metadata(completed), metadata(task));
+  const blocked = Workspace.putTask(board, task.id, { ...inputs, status: 'Blocked', blocker: 'Waiting' }, null, today);
+  assert.equal(blocked.completed, undefined);
+  assert.deepEqual(metadata(blocked), metadata(task));
+  const cleared = Workspace.putTask(board, task.id, { ...inputs, planned: null, estimate: 0, priority: 3 }, null, today);
+  assert.deepEqual(metadata(cleared), [null, 3, 0, today]);
+  const copy = Workspace.restore(Workspace.backup(board), board.name);
+  assert.deepEqual(copy.tasks[0], cleared);
+  const legacy = Workspace.putTask(board, null, inputs, null, today);
+  assert.ok(['planned', 'priority', 'estimate'].every(key => !Object.hasOwn(legacy, key)));
+  assert.doesNotThrow(() => Workspace.validate(board, board.name));
+});
+
+test('planning fields reject invalid dates, non-integer ranges and unexpected imported keys', () => {
+  const board = sampleStudio();
+  const task = Workspace.putTask(board, null, inputs, null, today);
+  for (const value of [
+    { planned: '2026-02-29' }, { planned: '2026-02-31' }, { planned: '0000-01-01' },
+    { planned: '2026-3-09' }, { planned: '' }, { planned: 20260309 },
+    { priority: 0 }, { priority: 4 }, { priority: 1.5 }, { priority: '1' }, { priority: null },
+    { estimate: -1 }, { estimate: 1441 }, { estimate: 1.5 }, { estimate: '30' }, { estimate: null },
+    { unexpected: true }
+  ]) {
+    const copy = structuredClone(board);
+    Object.assign(copy.tasks[0], value);
+    assert.throws(() => Workspace.validate(copy, copy.name), /task/);
+    const raw = JSON.stringify({ format: 'decision-desk', version: 4, workspace: copy });
+    assert.throws(() => Workspace.restore(raw, copy.name), /task/);
+  }
+  for (const field of ['planned', 'priority', 'estimate']) {
+    const copy = structuredClone(board);
+    Workspace.putTask(copy, task.id, { ...inputs, [field]: undefined });
+    assert.throws(() => Workspace.validate(copy, copy.name), /task/);
+  }
+  for (const planned of [null, '0001-01-01', '2028-02-29', '9999-12-31']) {
+    Workspace.putTask(board, task.id, { ...inputs, planned, priority: 2, estimate: 1440 });
+    assert.doesNotThrow(() => Workspace.validate(board, board.name));
+  }
 });
 
 test('reminders group outstanding work and flag old blockers once without moving deadlines', () => {

@@ -1,7 +1,9 @@
 'use strict';
 
 const Workspace = (() => {
+  const engine = typeof module !== 'undefined' ? require('./engine.js') : Desk;
   const follow = typeof module !== 'undefined' ? require('./followup.js') : FollowUp;
+  const planner = typeof module !== 'undefined' ? require('./planner.js') : Planner;
   const sources = ['Interview', 'Survey', 'Support', 'Other'];
   const calls = ['Build', 'Explore', 'Defer', 'Decline'];
   const taskStates = ['Open', 'In progress', 'Blocked', 'Done'];
@@ -23,6 +25,91 @@ const Workspace = (() => {
   const ratio = n => Number.isFinite(n) && n >= 0 && n <= 1;
   const metric = n => Number.isFinite(n) && Math.abs(n) <= 1e12;
   const routing = id => ['open', 'park'].includes(id) || ideaId(id);
+  const audiences = ['Team', 'Leadership', 'Personal'];
+  const bounded = (n, low, high) => Number.isInteger(n) && n >= low && n <= high;
+  const optional = (s, limit) => s === '' || text(s, limit);
+  const named = (s, limit) => singleLine(s, limit) && s === s.trim();
+
+  function validPreferences(p) {
+    return p === undefined || (fields(p, Object.keys(follow.preferences({}))) && named(p.owner, 48) &&
+      bounded(p.focus, 1, 20) && bounded(p.minutes, 0, 1440) && bounded(p.allowance, 1, 1440) &&
+      bounded(p.escalate, 0, 90) && bounded(p.stale, 1, 365) && bounded(p.reviewDays, 1, 365) &&
+      audiences.includes(p.audience));
+  }
+
+  function validGoal(goal) {
+    return fields(goal, ['id', 'name', 'direction', 'target', 'unit', 'due', 'readings', 'archived']) &&
+      positive(goal.id) && named(goal.name, 96) && follow.directions.includes(goal.direction) &&
+      metric(goal.target) && named(goal.unit, 24) && day(goal.due) && typeof goal.archived === 'boolean' && Array.isArray(goal.readings) &&
+      goal.readings.every((r, i) => fields(r, ['id', 'day', 'value', 'note']) &&
+        positive(r.id) && day(r.day) && metric(r.value) && optional(r.note, 300) &&
+        (!i || goal.readings[i - 1].day <= r.day && goal.readings[i - 1].id < r.id));
+  }
+
+  function validSnapshot(row) {
+    return fields(row, ['id', 'title', 'owner', 'due', 'status', 'blocker']) &&
+      positive(row.id) && singleLine(row.title, 140) && singleLine(row.owner, 48) && day(row.due) &&
+      taskStates.includes(row.status) && row.status !== 'Done' &&
+      (row.status === 'Blocked' ? singleLine(row.blocker, 240) : row.blocker === undefined);
+  }
+
+  function validDraft(d, initiatives, meetings) {
+    if (!fields(d, ['id', 'saved', 'base', 'session', 'decisions', 'tasks', 'extracted']) ||
+        !positive(d.id) || !timestamp(d.saved) || typeof d.extracted !== 'boolean') return false;
+    const s = d.session;
+    const line = (v, max) => v === '' || singleLine(v, max);
+    const base = meetings.get(d.base);
+    return fields(s, ['initiative', 'title', 'format', 'prompts', 'interval', 'next', 'notes', 'questions']) &&
+      initiatives.has(s.initiative) && line(s.title, 100) && named(s.format, 60) && optional(s.prompts, 1200) &&
+      bounded(s.interval, 0, 365) && (s.next === null || day(s.next)) && optional(s.notes, 12000) &&
+      optional(s.questions, 1200) && (d.base === null || base && base.initiative === s.initiative && base.title === s.title) &&
+      Array.isArray(d.decisions) && d.decisions.every(row => fields(row, ['title', 'reason', 'owner', 'measure', 'option']) &&
+        line(row.title, 120) && optional(row.reason, 500) && line(row.owner, 48) &&
+        optional(row.measure, 180) && optional(row.option, 240)) &&
+      Array.isArray(d.tasks) && d.tasks.every(row => fields(row, ['title', 'owner', 'due', 'link', 'include']) &&
+        line(row.title, 140) && line(row.owner, 48) && (row.due === '' || day(row.due)) &&
+        (row.link === null || bounded(row.link, 0, d.decisions.length - 1)) &&
+        (row.include === undefined || typeof row.include === 'boolean'));
+  }
+
+  function validatePortfolio(project) {
+    const { goals = [], initiatives = [], formats = [], meetings = [] } = project;
+    const collection = (rows, valid, label) => {
+      if (!Array.isArray(rows) || !rows.every(valid) || !unique(rows.map(row => row.id)) ||
+          !unique(rows.map(row => row.name.toLowerCase()))) throw new Error('Check ' + label + ' names, IDs and details.');
+    };
+    if (!validPreferences(project.preferences)) throw new Error('Check desk preferences and planning limits.');
+    collection(goals, validGoal, 'goal');
+    const goalIds = new Set(goals.map(g => g.id));
+    collection(initiatives, i => fields(i, ['id', 'name', 'owner', 'brief', 'goal', 'created', 'archived']) &&
+      positive(i.id) && named(i.name, 80) && named(i.owner, 48) && optional(i.brief, 1000) &&
+      (i.goal === null || goalIds.has(i.goal)) && day(i.created) && typeof i.archived === 'boolean', 'initiative');
+    collection(formats, f => fields(f, ['id', 'name', 'prompts', 'interval']) && positive(f.id) &&
+      named(f.name, 60) && text(f.prompts, 1200) && bounded(f.interval, 0, 365), 'meeting format');
+    const initiativeIds = new Set(initiatives.map(i => i.id));
+    if (!Array.isArray(meetings) || !meetings.every(m =>
+      fields(m, ['id', 'initiative', 'title', 'format', 'prompts', 'notes', 'questions', 'at', 'next', 'interval',
+        'open', 'done', 'decisions', 'goal', 'reading']) &&
+      positive(m.id) && initiativeIds.has(m.initiative) && named(m.title, 100) &&
+      named(m.format, 60) && optional(m.prompts, 1200) && optional(m.notes, 12000) &&
+      optional(m.questions, 1200) && timestamp(m.at) && (m.next === null || day(m.next)) && bounded(m.interval, 0, 365) &&
+      Array.isArray(m.open) && m.open.every(validSnapshot) && Array.isArray(m.done) && m.done.every(positive) &&
+      unique([...m.open.map(t => t.id), ...m.done]) &&
+      Array.isArray(m.decisions) && m.decisions.every(d => fields(d, ['uid', 'title', 'round']) &&
+        positive(d.uid) && (d.title === undefined || singleLine(d.title, 120)) &&
+        bounded(d.round, 0, Number.MAX_SAFE_INTEGER)) && unique(m.decisions.map(d => d.uid)) &&
+      (m.goal === null ? m.reading === null : goalIds.has(m.goal) && (m.reading === null ||
+        goals.find(g => g.id === m.goal).readings.some(r => r.id === m.reading)))) ||
+      !unique(meetings.map(m => m.id))) throw new Error('Check meeting details and initiative links.');
+    const byMeeting = new Map(meetings.map(m => [m.id, m]));
+    const { drafts = [] } = project;
+    if (!Array.isArray(drafts) || !drafts.every(d => validDraft(d, initiativeIds, byMeeting)) ||
+        !unique(drafts.map(d => d.id))) throw new Error('Check meeting drafts and their links.');
+    const validLinks = item => (item.initiative === undefined || initiativeIds.has(item.initiative)) &&
+      (item.meeting === undefined || byMeeting.has(item.meeting));
+    if (!project.decisions.every(d => validLinks(d) && (!d.initiative || d.uid)) ||
+        !(project.tasks || []).every(validLinks)) throw new Error('Check initiative and meeting links.');
+  }
 
   function validIdea(item) {
     return ideaId(item.id) &&
@@ -63,8 +150,14 @@ const Workspace = (() => {
   }
 
   function validDecision(item, sample) {
+    if (item?.kind === 'direct') {
+      return fields(item, ['kind', 'call', 'title', 'reason', 'owner', 'measure', 'option', 'date', 'sample',
+        'plan', 'uid', 'initiative', 'meeting']) && item.call === 'Decision' && item.sample === sample &&
+        positive(item.uid) && singleLine(item.title, 120) && text(item.reason, 500) && named(item.owner, 48) &&
+        optional(item.measure, 180) && optional(item.option, 240) && timestamp(item.date) && validPlan(item.plan);
+    }
     if (!fields(item, [...ideaFields, 'reach', 'score', 'evidence', 'mode', 'rank', 'sample',
-      'call', 'reason', 'alternative', 'date', 'plan', 'uid']) || !validIdea(item) || item.sample !== sample || !validPlan(item.plan) ||
+      'call', 'reason', 'alternative', 'date', 'plan', 'uid', 'initiative']) || !validIdea(item) || item.sample !== sample || !validPlan(item.plan) ||
       (item.uid !== undefined && !positive(item.uid)) ||
       !['reach', 'value'].includes(item.mode) || !positive(item.rank) || !calls.includes(item.call) ||
       !text(item.reason, 500) || !timestamp(item.date) || !Array.isArray(item.evidence) || !item.evidence.length) {
@@ -83,29 +176,61 @@ const Workspace = (() => {
   }
 
   function validTask(task, decisions) {
-    return fields(task, ['id', 'title', 'owner', 'due', 'status', 'decision', 'blockedSince', 'blocker', 'completed']) &&
+    return fields(task, ['id', 'title', 'owner', 'due', 'status', 'decision', 'blockedSince', 'blocker', 'completed',
+      'planned', 'priority', 'estimate', 'reviewRound', 'initiative', 'meeting']) &&
       positive(task.id) && singleLine(task.title, 140) && singleLine(task.owner, 48) && day(task.due) &&
+      (!Object.hasOwn(task, 'planned') || task.planned === null || day(task.planned)) &&
+      (!Object.hasOwn(task, 'priority') || [1, 2, 3].includes(task.priority)) &&
+      (!Object.hasOwn(task, 'estimate') || Number.isInteger(task.estimate) && task.estimate >= 0 && task.estimate <= 1440) &&
       taskStates.includes(task.status) && (task.decision === null || decisions.has(task.decision)) &&
+      (!decisions.get(task.decision)?.initiative || decisions.get(task.decision).initiative === task.initiative) &&
+      (!Object.hasOwn(task, 'reviewRound') || (Number.isInteger(task.reviewRound) && task.reviewRound >= 0 &&
+        task.reviewRound <= decisions.get(task.decision)?.plan?.results.length)) &&
       (task.status === 'Blocked' ? day(task.blockedSince) && singleLine(task.blocker, 240) :
         task.blockedSince === undefined && task.blocker === undefined) &&
       (task.status === 'Done' ? day(task.completed) : task.completed === undefined);
+  }
+
+  function validView(view) {
+    if (!fields(view, ['id', 'name', 'filters']) || !positive(view.id) ||
+        !singleLine(view.name, 48) || view.name !== view.name.trim()) return false;
+    try {
+      const normalized = planner.normalizeFilters(view.filters);
+      return Object.keys(normalized).every(key => Object.hasOwn(view.filters, key) && view.filters[key] === normalized[key]);
+    } catch {
+      return false;
+    }
   }
 
   // Older desks have no counter. Include historical IDs so deleting evidence never frees its number.
   function highestId(project) {
     let highest = 0;
     for (const item of [...project.ideas, ...project.decisions]) {
-      if (item.id.startsWith('idea-')) highest = Math.max(highest, Number(item.id.slice(5)));
+      if (item.id?.startsWith('idea-')) highest = Math.max(highest, Number(item.id.slice(5)));
       if (item.uid) highest = Math.max(highest, item.uid);
       for (const note of item.evidence || []) highest = Math.max(highest, note.id);
     }
     for (const note of project.notes) highest = Math.max(highest, note.id);
     for (const task of project.tasks || []) highest = Math.max(highest, task.id);
+    for (const view of project.views || []) highest = Math.max(highest, view.id);
+    for (const key of ['goals', 'initiatives', 'formats', 'meetings', 'drafts']) {
+      for (const item of project[key] || []) highest = Math.max(highest, item.id);
+    }
+    for (const goal of project.goals || []) {
+      for (const r of goal.readings) highest = Math.max(highest, r.id);
+    }
+    // Deleted commitments can still appear in an earlier meeting's baseline.
+    for (const meeting of project.meetings || []) {
+      for (const task of meeting.open) highest = Math.max(highest, task.id);
+      for (const id of meeting.done) highest = Math.max(highest, id);
+      for (const d of meeting.decisions) highest = Math.max(highest, d.uid);
+    }
     return highest;
   }
 
   function validate(project, name) {
-    if (!fields(project, ['name', 'ideas', 'notes', 'decisions', 'lastId', 'tasks']) ||
+    if (!fields(project, ['name', 'ideas', 'notes', 'decisions', 'lastId', 'tasks', 'views',
+      'goals', 'initiatives', 'meetings', 'drafts', 'formats', 'preferences']) ||
         !['My desk', 'Kiln Club'].includes(name) || project.name !== name ||
         ![project.ideas, project.notes, project.decisions].every(Array.isArray)) {
       throw new Error('Invalid workspace. Restore a backup of ' + name + ' only.');
@@ -123,12 +248,18 @@ const Workspace = (() => {
       throw new Error('A decision has incomplete or inconsistent evidence, dates or scores.');
     }
     const links = decisions.map(item => item.uid).filter(id => id !== undefined);
-    const known = new Set(links);
+    const known = new Map(decisions.filter(item => item.uid).map(item => [item.uid, item]));
     const { tasks = [] } = project;
     if (known.size !== links.length || !Array.isArray(tasks) || !tasks.every(task => validTask(task, known)) ||
         !unique(tasks.map(task => task.id))) {
-      throw new Error('Check task IDs, owners, dates, blockers and decision links.');
+      throw new Error('Check task IDs, owners, dates, priorities, estimates, blockers and decision links.');
     }
+    const { views = [] } = project;
+    if (!Array.isArray(views) || views.length > 20 || !views.every(validView) ||
+        !unique(views.map(view => view.id)) || !unique(views.map(view => view.name.toLowerCase()))) {
+      throw new Error('Check saved view IDs, unique names and filters (maximum 20 views).');
+    }
+    validatePortfolio(project);
     const highest = highestId(project);
     const last = project.lastId ?? highest;
     if (!Number.isSafeInteger(last) || last < highest || last > maxId || project.lastId === null) {
@@ -138,17 +269,21 @@ const Workspace = (() => {
   }
 
   function backup(project) {
-    return JSON.stringify({ format: 'decision-desk', version: 3, workspace: validate(project, project.name) });
+    return JSON.stringify({ format: 'decision-desk', version: 5, workspace: validate(project, project.name) });
   }
 
   function restore(raw, name) {
     let data;
     try { data = JSON.parse(raw); }
     catch { throw new Error('This file is not valid JSON. Choose a Decision Desk backup.'); }
-    if (!fields(data, ['format', 'version', 'workspace']) || data.format !== 'decision-desk' || ![1, 2, 3].includes(data.version)) {
-      throw new Error('Unsupported backup. Choose a Decision Desk version 1, 2 or 3 backup.');
+    if (!fields(data, ['format', 'version', 'workspace']) || data.format !== 'decision-desk' || ![1, 2, 3, 4, 5].includes(data.version)) {
+      throw new Error('Unsupported backup. Choose a Decision Desk version 1, 2, 3, 4 or 5 backup.');
     }
     const project = validate(data.workspace, name);
+    const today = follow.currentDate();
+    if (project.goals?.some(g => g.readings.at(-1)?.day > today)) {
+      throw new Error('A goal reading is dated in the future. Check your local date or correct the reading before restoring.');
+    }
     if ((project.lastId ?? highestId(project)) > maxId - batchLimit) {
       throw new Error('The backup has no room for a full batch of new IDs.');
     }
@@ -165,6 +300,61 @@ const Workspace = (() => {
     project.notes = [...notes, ...project.notes];
   }
 
+  function taskList(raw, owner, due, tasks = []) {
+    if (raw.length > 150_000) throw new Error('Paste a smaller list (up to 500 tasks).');
+    const key = task => JSON.stringify([task.title.trim().toLowerCase(), task.owner.trim().toLowerCase(), task.due]);
+    const seen = new Set(tasks.filter(t => t.status !== 'Done').map(key));
+    const rows = [];
+    let checked = 0;
+    for (const [index, line] of raw.split(/\r\n?|\n/).entries()) {
+      if (!line.trim()) continue;
+      const fail = message => { throw new Error('Line ' + (index + 1) + ': ' + message); };
+      const cells = line.split('\t').map(cell => {
+        const value = cell.trim();
+        if (!value.startsWith('"')) return value;
+        if (!/^"(?:[^"]|"")*"$/.test(value)) fail('close the quotes and keep each cell on one line without tabs.');
+        return value.slice(1, -1).replaceAll('""', '"').trim();
+      });
+      const label = cells[0].replace(/^(?:[-*+•]|\d+[.)])\s+/, '');
+      if (cells.length > 3) fail('use title, owner and YYYY-MM-DD, separated by tabs.');
+      if (/^\[x\](?:\s|$)/i.test(label)) { checked++; continue; }
+      const row = { title: label.replace(/^\[ \](?:\s+|$)/, ''), owner: cells[1] || owner, due: cells[2] || due, status: 'Open' };
+      if (!singleLine(row.title, 140)) fail('use a title of 1 to 140 characters.');
+      if (!singleLine(row.owner, 48)) fail('use an owner of 1 to 48 characters.');
+      if (!day(row.due)) fail('choose a valid due date or use YYYY-MM-DD.');
+      if (rows.length >= batchLimit) fail('paste up to ' + batchLimit + ' tasks at a time.');
+      const id = key(row);
+      rows.push({ task: row, duplicate: seen.has(id) });
+      seen.add(id);
+    }
+    return { rows, checked };
+  }
+
+  function addTasks(project, rows) {
+    const tasks = rows.map(({ task }) => ({ ...task, id: nextId(project), decision: null }));
+    project.tasks = [...tasks, ...(project.tasks || [])];
+  }
+
+  function addDecision(project, id, mode, call, reason) {
+    const item = engine.record(project, id, mode, call, reason, project.name === 'Kiln Club');
+    for (const quote of item.evidence) delete quote.reviews;
+    project.decisions.unshift(item);
+    return item;
+  }
+
+  function assignDecision(project, item, initiative) {
+    if (initiative) {
+      item.uid ??= nextId(project);
+      item.initiative = initiative;
+    } else delete item.initiative;
+    if (!item.uid) return;
+    for (const task of project.tasks || []) {
+      if (task.decision !== item.uid) continue;
+      if (initiative) task.initiative = initiative;
+      else delete task.initiative;
+    }
+  }
+
   function putTask(project, id, inputs, decision, today = follow.currentDate()) {
     const tasks = project.tasks ??= [];
     const index = tasks.findIndex(task => task.id === id);
@@ -174,6 +364,16 @@ const Workspace = (() => {
     if (decision) decision.uid ??= nextId(project);
     const { title, owner, due, status } = inputs;
     const task = { id: before?.id ?? nextId(project), title, owner, due, status, decision: decision?.uid ?? null };
+    const initiative = decision?.initiative || (Object.hasOwn(inputs, 'initiative') ? inputs.initiative : before?.initiative);
+    if (initiative) task.initiative = initiative;
+    const meeting = before?.meeting || inputs.meeting;
+    if (meeting) task.meeting = meeting;
+    for (const key of ['planned', 'priority', 'estimate']) {
+      if (Object.hasOwn(inputs, key)) task[key] = inputs[key];
+      else if (before && Object.hasOwn(before, key)) task[key] = before[key];
+    }
+    if (!before && inputs.reviewRound !== undefined) task.reviewRound = inputs.reviewRound;
+    if (before?.reviewRound !== undefined && before.decision === task.decision) task.reviewRound = before.reviewRound;
     if (status === 'Blocked') {
       task.blockedSince = before?.blockedSince ?? today;
       task.blocker = inputs.blocker;
@@ -182,6 +382,27 @@ const Workspace = (() => {
     if (before) tasks[index] = task;
     else tasks.unshift(task);
     return task;
+  }
+
+  function putView(project, id, name, filters) {
+    const views = [...(project.views || [])];
+    const index = views.findIndex(view => view.id === id);
+    if (id != null && index === -1) throw new Error('That saved view no longer exists.');
+    if (typeof name !== 'string' || /[\r\n]/.test(name)) throw new Error('Choose a single-line saved view name.');
+    const candidate = { ...project, views };
+    const view = { id: views[index]?.id ?? nextId(candidate), name: name.trim(), filters: planner.normalizeFilters(filters) };
+    if (index === -1) views.push(view);
+    else views[index] = view;
+    validate(candidate, candidate.name);
+    project.views = views;
+    if (candidate.lastId !== undefined) project.lastId = candidate.lastId;
+    return view;
+  }
+
+  function removeView(project, id) {
+    if (!project.views?.some(view => view.id === id)) throw new Error('That saved view no longer exists.');
+    project.lastId ??= highestId(project);
+    project.views = project.views.filter(view => view.id !== id);
   }
 
   function remove(project, kind, id) {
@@ -198,7 +419,10 @@ const Workspace = (() => {
     } else if (kind === 'decision') {
       const [decision] = project.decisions.splice(Number(id), 1);
       for (const task of project.tasks || []) {
-        if (task.decision === decision.uid) task.decision = null;
+        if (task.decision === decision.uid) {
+          task.decision = null;
+          delete task.reviewRound;
+        }
       }
     } else if (kind === 'task') {
       project.tasks = project.tasks.filter(task => task.id !== Number(id));
@@ -209,11 +433,14 @@ const Workspace = (() => {
     const current = project.lastId ?? highestId(project);
     // An explicit reset or restore must be able to recover an exhausted desk.
     const lastId = Math.max(current > maxId - batchLimit ? 0 : current, replacement.lastId ?? highestId(replacement));
-    if (!replacement.tasks) delete project.tasks;
+    for (const key of ['tasks', 'views', 'goals', 'initiatives', 'meetings', 'drafts', 'formats', 'preferences']) {
+      if (!Object.hasOwn(replacement, key)) delete project[key];
+    }
     Object.assign(project, replacement, { lastId });
   }
 
-  return { sources, calls, taskStates, batchLimit, validate, backup, restore, nextId, addNotes, putTask, remove, replace };
+  return { sources, calls, taskStates, audiences, batchLimit, validate, backup, restore, nextId, addNotes, taskList, addTasks, addDecision,
+    assignDecision, putTask, putView, removeView, remove, replace };
 })();
 
 if (typeof module !== 'undefined') module.exports = Workspace;

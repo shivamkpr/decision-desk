@@ -3,30 +3,31 @@
 function welcome() {
   return `<section class="welcome">
     <div class="pitch">
-      <div class="eyebrow">A decision workspace for product managers</div>
-      <h1>Which request is<br> worth building?</h1>
-      <p>Trace a customer request from the first quote to a decision, the work it creates and the result you measure.</p>
+      <div class="eyebrow">A working desk for product managers</div>
+      <h1>What changed<br> since last time?</h1>
+      <p>Open an initiative before your next meeting. See what moved, make a decision and give the next step an owner.</p>
       <div class="actions">
-        <button class="primary" data-action="start" data-id="sample">Explore the demo →</button>
-        <button class="secondary" data-action="start" data-id="own">${app.own.notes.length || app.own.ideas.length || app.own.decisions.length || app.own.tasks?.length ? 'Open my desk' : 'Start my desk'}</button>
+        <button class="primary" data-action="portfolio-demo">Explore the portfolio →</button>
+        <button class="secondary" data-action="start" data-id="own">${app.own.notes.length || app.own.ideas.length || app.own.decisions.length || app.own.tasks?.length || app.own.initiatives?.length || app.own.goals?.length ? 'Open my desk' : 'Start my desk'}</button>
       </div>
-      <p class="note">A guided example or your own CSV. No account, API key or uploads.</p>
+      <button class="link" data-action="start" data-id="sample">Explore the demo · Feedback to roadmap →</button>
+      <p class="note">Local to this browser. No account, API key or uploads.</p>
     </div>
     <aside class="specimen" aria-label="Example decision">
       <div class="row"><h3>Kiln Club</h3><span>Fictional example</span></div>
-      <blockquote>“A seat opened an hour before class and nobody told me.”</blockquote>
-      <p class="byline">Member P01 · Interview</p>
+      <blockquote>Should we run the pickup pilot for one more weekend?</blockquote>
+      <p class="byline">Studio check-in · Open question</p>
       <div class="comparison">
-        <div><b>Text the waitlist</b><span>4 members · 2 days</span></div>
-        <div><b>Allow rescheduling</b><span>6 members · 5 days</span></div>
+        <div><b>Median pickup time</b><span>8 → 6 days · Goal ≤ 4</span></div>
+        <div><b>Weekend log</b><span>Blocked · Sam</span></div>
       </div>
-      <p>The smaller bet leads on value per day. Does it actually fill more seats?</p>
+      <p>Weekday pickups got faster. The weekend numbers are still missing.</p>
     </aside>
   </section>
   <section class="steps" aria-label="How it works">
-    <div><h3>01 / Discover</h3><p>Group related comments. Choose which quotes belong together.</p></div>
-    <div><h3>02 / Decide</h3><p>Compare reach and effort. Save your rationale, first task and target.</p></div>
-    <div><h3>03 / Follow through</h3><p>See what’s blocked, check actual results and decide whether to keep going.</p></div>
+    <div><h3>01 / Prepare</h3><p>Check the latest reading, changed deadlines and open questions for each initiative.</p></div>
+    <div><h3>02 / Decide</h3><p>Capture a meeting or rank customer requests. Save the reason and who owns the work.</p></div>
+    <div><h3>03 / Follow through</h3><p>Plan a day that fits. Share a brief, review results and carry questions into the next meeting.</p></div>
   </section>`;
 }
 
@@ -69,28 +70,34 @@ function today() {
   const row = ({ item, index, change }) => `<div class="agenda-item">
     <div><b>${esc(item.title)}</b><p>${change ? esc(change) : item.plan ?
       `${esc(item.plan.owner)} · ${esc(FollowUp.target(item.plan))} · ${item.plan.due < shownDay ? 'Overdue · ' : ''}${shortDate(item.plan.due)}` : 'No target or review date yet'}</p></div>
-    ${change ? `<button class="link" data-action="inspect" data-id="${esc(item.id)}">Revisit →</button>` :
+    ${change && item.kind === 'direct' ? `<a href="#${decisionAnchor(item.uid)}">Revisit →</a>` :
+      change ? `<button class="link" data-action="inspect" data-id="${esc(item.id)}">Revisit →</button>` :
       `<button class="link" data-action="${item.plan ? 'result' : 'plan'}" data-id="${index}">${item.plan ? 'Review' : 'Set target'} →</button>`}
     </div>`;
   const section = (title, list) => list.length ? `<h3>${title}</h3>${list.map(row).join('')}` : '';
   const title = new Date().toLocaleDateString('en', { weekday: 'long' }) + ', ' + shortDate(shownDay);
-  const caption = title + ' · ' + work.overdue.length + ' overdue · ' + count(due.length, 'review') + ' due · ' + work.finished.length + ' done today';
-  return intro('Today', caption,
+  return intro('Today', title + ' · Make room for what matters.',
     '<button class="secondary" data-action="day-brief">Day brief</button><button class="secondary" data-action="reminders">Reminders</button>' +
-    '<button class="secondary" data-action="import">Import notes</button>' +
     '<button class="primary" data-action="task" aria-keyshortcuts="Alt+N">+ Add task</button>') +
-    `<div class="spread daily">
+    `<div class="daily-summary" aria-label="Desk overview">
+      <button data-action="focus-tasks"><strong>${Planner.select(project.tasks, { scope: 'today' }, shownDay).length}</strong> due or planned by today</button>
+      <button data-action="blocked-tasks"><strong>${work.blocked.length}</strong> blocked</button>
+      <button data-action="follow-ups"><strong>${due.length}</strong> outcome reviews due</button>
+      <span class="caption">${work.finished.length} completed today · All owners</span>
+    </div><div class="spread daily">
       ${taskPanel(project)}
       <aside>
+      ${portfolioPulse()}
       <section class="paper agenda">
-        <div class="row tools"><h2>Decision reviews</h2><button class="link" data-action="ask">Ask the desk</button></div>
+        <div class="row tools"><h2>Decision reviews</h2>${project.ideas.length ? '<button class="link" data-action="ask">Ask the desk</button>' : ''}</div>
+        ${due.length ? '<button class="link" data-action="follow-ups">Prepare follow-ups →</button>' : ''}
         ${section('Review now', due)}
         ${section('You chose to reconsider', reconsider)}
         ${section('Changed since the last call', changed)}
         ${section('Needs a review plan', unplanned)}
         ${upcoming.length ? `<details><summary>${count(upcoming.length, 'upcoming review')} · Next ${shortDate(upcoming[0].item.plan.due)}</summary>${upcoming.map(row).join('')}</details>` : ''}
         ${!due.length && !upcoming.length && !unplanned.length && !reconsider.length && !changed.length ? '<p class="note">No reviews due. Record a decision with a target and date to see it here.</p>' : ''}
-        <h3>Feedback</h3>
+        <div class="row tools"><h3>Feedback</h3><button class="link" data-action="import">Import notes</button></div>
         <div class="agenda-item">
           <div><b>${pending ? count(pending, 'note') + ' to review' : project.notes.length ? 'Inbox up to date' : 'Start with one quote'}</b></div>
           ${project.notes.length ? `<a href="#inbox">${pending ? 'Review notes' : 'Open inbox'} →</a>` :
@@ -98,14 +105,12 @@ function today() {
         </div>
         ${labelFirstButton()}
       </section>
-        <div class="feature spotlight"><h3>${top?.reach ? 'Leading by ' + (app.mode === 'reach' ? 'reach' : 'value per day') : 'Next move'}</h3>
-          <h2>${top?.reach ? esc(top.title) : 'Turn feedback into a decision'}</h2>
-          <p>${top?.reach ? count(top.reach, 'member') + ' · ' + count(top.days, 'day') + ' · ' + score(top.score) + ' points' :
-            'Create an idea from a theme or link a note to an existing idea.'}</p>
-          ${top?.reach ? `<button class="link" data-action="inspect" data-id="${esc(top.id)}">See the evidence →</button>` :
-            '<a class="action-link" href="#inbox">Open inbox →</a>'}
-        </div>
-        ${project.decisions.length ? `<div class="paper receipt"><h3>Latest decision</h3>${decisionDigest(project.decisions[0])}</div>` : ''}
+        ${top?.reach ? `<div class="feature spotlight"><h3>Leading by ${app.mode === 'reach' ? 'reach' : 'value per day'}</h3>
+          <h2>${esc(top.title)}</h2>
+          <p>${count(top.reach, 'member')} · ${count(top.days, 'day')} · ${score(top.score)} points</p>
+          <button class="link" data-action="inspect" data-id="${esc(top.id)}">See the evidence →</button>
+        </div>` : ''}
+        ${project.decisions.length ? `<details class="paper receipt"><summary>Latest decision · ${esc(project.decisions[0].call)}</summary>${decisionDigest(project.decisions[0])}</details>` : ''}
       </aside>
     </div>`;
 }
@@ -134,7 +139,7 @@ function capacityDialog() {
   const rows = ranked.map(idea => {
     const { item, result } = latest.get(idea.id) || {};
     const phase = item?.plan?.phase;
-    const skip = ['Defer', 'Decline'].includes(item?.call) || result?.action === 'Stop' ||
+    const skip = ['Build', 'Defer', 'Decline'].includes(item?.call) || result?.action === 'Stop' ||
       (phase && phase !== 'Planned');
     weights.set(idea.id, scenario.overrides.get(idea.id) ?? (skip ? 0 : 100));
     return `<div class="option-row" data-idea="${idea.id}">
@@ -146,7 +151,7 @@ function capacityDialog() {
     </div>`;
   }).join('');
   show('Plan capacity', `<div class="capacity">
-    <p>Which combination fits? Change the time budget or your confidence in each estimate. Nothing on the desk changes.</p>
+    <p>Compare combinations without changing the desk. Download this scenario or review a delivery schedule before committing.</p>
     <div class="plan-summary">
       <label>Workdays<input id="budget" type="number" min="1" max="365" step="1" value="${scenario.budget}" required></label>
       <div id="projection" role="status"></div>
@@ -155,14 +160,16 @@ function capacityDialog() {
     <div class="options">${rows}</div>
     <details><summary>Why this combination?</summary>
       <p>Maximizes total members × impact × confidence within the budget. Ties favor fewer days, then the first combination found in value/day order. A member can benefit from two ideas but counts once in the audience.</p>
-      <p>Starting weights are assumptions, not model probabilities. Deferred, declined, stopped and non-planned delivery phases start excluded. Adjust the weights to compare them. Dependencies and parallel work are not modeled.</p>
+      <p>Weights are assumptions, not model probabilities. Existing Builds, deferred, declined, stopped and non-planned work start excluded. Adjust the weights to compare them. Dependencies and parallel work are not modeled.</p>
     </details>
-    <div class="actions"><button class="primary" id="save-scenario">Download scenario ↓</button>
-      <button class="secondary" data-action="reset-scenario">Reset scenario</button></div>
+    <div class="actions"><button class="link" data-action="reset-scenario">Reset scenario</button>
+      <button class="secondary" id="save-scenario">Download scenario ↓</button>
+      <button class="primary" id="draft-roadmap">Review roadmap →</button></div>
   </div>`);
   const budget = $('#budget');
   const output = $('#projection');
   const saveButton = $('#save-scenario');
+  const draft = $('#draft-roadmap');
   const options = modal.querySelectorAll('.option-row');
   function update() {
     const days = budget.valueAsNumber;
@@ -173,7 +180,7 @@ function capacityDialog() {
       row.classList.toggle('in-plan', picks.has(id));
       row.querySelector('span').textContent = !plan ? '' : picks.has(id) ? 'In plan' : weights.get(id) ? 'Outside plan' : 'Excluded';
     });
-    saveButton.disabled = !picks.size;
+    draft.disabled = saveButton.disabled = !picks.size;
     if (!plan || !picks.size) {
       output.textContent = !plan ? 'Enter 1 to 365 whole days.' : 'No eligible idea fits. Increase the budget or include another idea.';
       return;
@@ -182,6 +189,7 @@ function capacityDialog() {
       <p>${count(picks.size, 'idea')} · ${plan.members} distinct ${plan.members === 1 ? 'member' : 'members'}</p>`;
     saveButton.onclick = () => download('capacity-' + days + '-days.md',
       FollowUp.capacityBrief(project, ranked, days, weights, plan), 'text/markdown');
+    draft.onclick = () => roadmapDialog(plan.picks, days, weights, latest);
   }
   budget.oninput = () => {
     if (budget.validity.valid) scenario.budget = budget.valueAsNumber;
@@ -195,6 +203,79 @@ function capacityDialog() {
     };
   });
   update();
+}
+
+function roadmapDialog(picks, budget, weights, latest) {
+  const today = FollowUp.currentDate();
+  const rows = picks.map(idea => {
+    const previous = latest.get(idea.id)?.item;
+    const facts = count(idea.reach, 'member') + ' · Impact ' + idea.impact + '/3 · ' +
+      count(idea.days, 'day') + ' · ' + weights.get(idea.id) + '% confidence';
+    return { idea, previous, facts };
+  });
+  show('Review roadmap', `<div class="batch-sheet roadmap">
+    <p>Record one <b>Build</b> and one task per checked idea. Weekday estimates are sequential and ignore holidays and other commitments.</p>
+    <div class="fields">
+      <label>Task owner<input id="road-owner" maxlength="48" required value="${esc(settings().owner)}"></label>
+      <label>Start date<input id="road-start" type="date" min="${today}" max="9999-12-31" value="${today}" required></label>
+    </div>
+    ${board().initiatives?.some(i => !i.archived) ? initiativeField() : ''}
+    <label>Reason (each idea’s numbers are added below)
+      <textarea id="road-reason" rows="2" maxlength="380" required>Prioritize reach × impact × confidence within ${count(budget, 'workday')}.</textarea>
+    </label>
+    <div class="sheet-list" tabindex="0" aria-label="Proposed delivery order">
+      ${rows.map(({ idea, previous, facts }) => `<div class="plan-line">
+        <label class="check"><input type="checkbox" ${!previous ? 'checked' : previous.call === 'Build' ? 'disabled' : ''}>
+          <span><b>Deliver: ${esc(idea.title)}</b><br><span class="caption">${facts}</span>
+          ${previous ? `<br>${previous.call === 'Build' ? 'Build already recorded' : 'Last decision: ' + previous.call}` : ''}</span>
+        </label><span class="plan-date"></span>
+        <details><summary>${count(idea.evidence.length, 'source note')} · Measure next</summary>
+          <p>${esc(idea.measure)}</p>${idea.evidence.map(quote).join('')}</details>
+      </div>`).join('')}
+    </div>
+    <div class="sheet-end row tools"><p id="road-summary" role="status"></p>
+      <div class="actions"><button class="secondary" data-action="capacity">Adjust capacity</button>
+        <button class="primary" id="commit-roadmap">Save roadmap</button></div></div>
+  </div>`);
+  const owner = $('#road-owner'), start = $('#road-start'), reason = $('#road-reason');
+  const button = $('#commit-roadmap');
+  modal.querySelectorAll('.plan-line').forEach((line, i) => {
+    rows[i].include = line.querySelector('input');
+    rows[i].date = line.querySelector('.plan-date');
+  });
+  function update() {
+    const selected = rows.filter(row => row.include.checked);
+    const dates = start.validity.valid && FollowUp.deadlines(selected.map(row => row.idea), start.value);
+    const days = selected.reduce((sum, row) => sum + row.idea.days, 0);
+    for (const row of rows) row.date.textContent = '';
+    if (dates) selected.forEach((row, i) => { row.date.textContent = 'Due ' + shortDate(dates[i]); });
+    $('#road-summary').textContent = !dates ? 'Choose a valid start date that fits the schedule.' :
+      !days ? 'Select an idea without a current Build.' : count(selected.length, 'task') + ' · ' + days + ' of ' + count(budget, 'day');
+    button.textContent = 'Record ' + count(selected.length, 'Build');
+    button.disabled = !dates || !days || !reason.value.trim() || !owner.value.trim();
+    return { selected, dates };
+  }
+  modal.querySelector('.batch-sheet').oninput = update;
+  update();
+  button.onclick = () => {
+    const { selected, dates } = update();
+    if (button.disabled) return;
+    const name = owner.value.trim(), why = reason.value.trim();
+    const initiativeId = modal.querySelector('[name=initiative]')?.value;
+    const startDate = start.value;
+    saveBatch((project, previous) => {
+      requireRankingInputs(previous, project);
+      requireCurrent(previous.decisions, project.decisions);
+      const initiative = checkedInitiative(project, previous, initiativeId);
+      if (startDate < FollowUp.currentDate()) throw new DeskError('The start date has passed. Choose today or a later date.');
+      selected.forEach(({ idea, facts }, i) => {
+        const decision = Workspace.addDecision(project, idea.id, 'value', 'Build', why + ' ' + facts + '.');
+        if (initiative) Workspace.assignDecision(project, decision, initiative);
+        Workspace.putTask(project, null, { title: 'Deliver: ' + idea.title, owner: name, due: dates[i], status: 'Open' }, decision);
+      });
+      return 'Recorded ' + count(selected.length, 'Build') + ' and ' + count(selected.length, 'linked task') + '.';
+    }, 'today');
+  };
 }
 
 function assistantDialog(id) {
@@ -260,10 +341,10 @@ function assistantDialog(id) {
   answer();
 }
 
-function planFields() {
+function planFields(owner = settings().owner) {
   return `<div class="fields">
-    <label>Owner<input name="owner" value="Me" maxlength="48" required></label>
-    <label>Review date<input type="date" name="due" value="${FollowUp.later(14)}" min="0001-01-01" max="9999-12-31" required></label>
+    <label>Owner<input name="owner" value="${esc(owner)}" maxlength="48" required></label>
+    <label>Review date<input type="date" name="due" value="${FollowUp.later(settings().reviewDays)}" min="0001-01-01" max="9999-12-31" required></label>
     </div>
     <label>Implementation<select name="phase">${FollowUp.phases.map(p => choice(p, p)).join('')}</select></label>
     <div class="fields target">
@@ -285,12 +366,12 @@ function makePlan(data) {
 function planDialog(index) {
   const item = board().decisions[index];
   const plan = item.plan;
-  show(plan ? 'Schedule a review' : 'Set a target', `<p><b>${esc(item.title)}</b> · ${esc(item.measure)}</p>
+  show(plan ? 'Schedule a review' : 'Set a target', `<p><b>${esc(item.title)}</b>${item.measure ? ' · ' + esc(item.measure) : ''}</p>
     <form data-form="plan" data-id="${index}">
       ${plan ? `<p>Target: ${esc(FollowUp.target(plan))}</p>
         <label>Owner<input name="owner" value="${esc(plan.owner)}" maxlength="48" required></label>
         <label>Implementation<select name="phase">${FollowUp.phases.map(p => choice(p, p, plan.phase)).join('')}</select></label>
-        <label>Review date<input type="date" name="due" value="${plan.due || FollowUp.later(14)}" min="0001-01-01" max="9999-12-31" required></label>` : planFields()}
+        <label>Review date<input type="date" name="due" value="${plan.due || FollowUp.later(settings().reviewDays)}" min="0001-01-01" max="9999-12-31" required></label>` : planFields(item.owner)}
       <p class="hint">Today shows the reminder on this device. The target stays fixed for comparison.</p>
       <button class="primary">Save review plan</button>
     </form>`);
@@ -299,7 +380,7 @@ function planDialog(index) {
 function resultDialog(index) {
   const item = board().decisions[index];
   const plan = item.plan;
-  show('Review outcome', `<p><b>${esc(item.title)}</b><br>${esc(item.measure)} · ${esc(FollowUp.target(plan))}</p>
+  show('Review outcome', `<p><b>${esc(item.title)}</b><br>${item.measure ? esc(item.measure) + ' · ' : ''}${esc(FollowUp.target(plan))}</p>
     <form data-form="result" data-id="${index}">
       <label>Implementation<select name="phase">${FollowUp.phases.map(p => choice(p, p, plan.phase)).join('')}</select></label>
       <label>Actual result (${esc(plan.unit)})${numberField('actual', '5')}</label>

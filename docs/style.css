@@ -64,7 +64,7 @@ p, h2, b, blockquote, .case summary, .caption { overflow-wrap: anywhere; }
 .skip:focus { top: 8px; }
 header { background: var(--card); border-bottom: 1px solid var(--line); }
 @media (scripting: enabled) {
-  body:not([data-page]) :is(nav, #workspace, footer) { visibility: hidden; }
+  body:not([data-page]) :is(.desk-nav, .desk-search, #workspace, footer) { visibility: hidden; }
 }
 .top { min-height: 72px; }
 .brand { font-weight: 700; font-size: 1.42rem; letter-spacing: -.04em; gap: 10px; }
@@ -239,13 +239,16 @@ footer a, .receipt a, .kickoff a { display: inline-flex; align-items: center; mi
   transform: translateX(-50%);
   background: var(--ink);
   color: white;
-  padding: 12px 20px;
+  padding: 0 4px 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   border-radius: 8px;
   width: max-content;
   max-width: 90%;
   overflow-wrap: anywhere;
-  pointer-events: none;
 }
+#toast button { flex: none; font-size: 1.25rem; width: 44px; padding: 0; }
 @keyframes arrive { from { opacity: .4; transform: translateY(5px); } }
 @media (max-width: 980px) {
   .wrap { width: 94%; }
@@ -344,7 +347,11 @@ footer a, .receipt a, .kickoff a { display: inline-flex; align-items: center; mi
 .receipt p b { color: var(--ink); }
 .daily .work, .daily .agenda { padding-block: 16px; }
 .work .toggle { margin-top: 12px; }
-#task-owner { max-width: 60%; font-size: .9rem; }
+.task-filters select { text-overflow: ellipsis; }
+.task-planning label { margin-top: 10px; }
+.plan-day h3 { color: var(--green); margin: 12px 8px 4px; }
+.plan-day .sheet-list > p, .plan-day .sheet-list > .row { margin: 8px; font-size: .91rem; }
+[data-page=weekly] .paper + .paper { margin-top: 20px; }
 .work-group { margin-top: 16px; }
 .work-group h3, .delivery h3 { color: var(--green); }
 .work-group h3 { margin-bottom: 8px; }
@@ -367,7 +374,7 @@ dialog:has(.capacity) { width: min(94vw, 680px); }
 .plan-summary { grid-template-columns: 96px 1fr; color: var(--card); background: var(--green); margin: 16px 0 20px; border-radius: 8px; }
 .plan-summary input { color: var(--ink); }
 #projection b { color: var(--lime); font-size: 1.1rem; }
-.options { margin-block: 8px; }
+.options { margin-block: 8px; max-height: 40dvh; overflow: auto; }
 .option-row { grid-template-columns: minmax(0, 1fr) auto 150px; border-top: 1px solid var(--line); padding-block: 8px; }
 .option-row button { text-align: left; overflow-wrap: anywhere; min-height: 32px; }
 .option-row small { margin: 0; }
@@ -394,7 +401,7 @@ dialog:has(.capacity) { width: min(94vw, 680px); }
 .page-end { justify-content: end; }
 .pager:has(#note-range:empty) { display: none; }
 .batch-tools { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; justify-content: start; }
-.batch-tools button { margin-left: auto; }
+.batch-tools > .actions { margin-left: auto; }
 .batch-tools:has(#review-batch:enabled) {
   position: sticky;
   top: 0;
@@ -430,6 +437,55 @@ label select { text-overflow: ellipsis; }
 .result p { margin-top: 6px; }
 .logged .delta { color: var(--rust); font-size: .93rem; }
 #comparison:empty { display: none; }
+.batch-receipt { background: var(--mint); color: var(--green); padding: 8px 16px; border-radius: 8px; margin-top: 16px; }
+.batch-receipt p, .sheet-end p { font-size: .9rem; font-weight: 600; }
+dialog:has(.batch-sheet) { width: min(94vw, 860px); }
+.batch-sheet { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); margin-top: 8px; }
+.batch-sheet > .note { margin: 0; }
+.sheet-list { max-height: 52dvh; overflow: auto; border-block: 1px solid var(--line); }
+.roadmap .sheet-list { max-height: max(160px, calc(92dvh - 416px)); }
+.capture-list .sheet-list { max-height: max(140px, min(32dvh, 92dvh - 470px)); }
+.capture-list .sheet-list:empty { display: none; }
+.capture-list .plan-line { padding-block: 8px; font-size: .91rem; }
+.sheet-end { gap: 8px 16px; position: sticky; bottom: -1px; background: var(--card); }
+.sheet-end p { color: var(--green); }
+.plan-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 16px; padding: 10px 8px; }
+.plan-line + .plan-line { border-top: 1px solid var(--line); }
+.plan-line .check { align-items: start; }
+.plan-line details { grid-column: 1 / -1; margin-left: 34px; font-size: .88rem; }
+.plan-line summary { padding-block: 4px; }
+.plan-date { font: .82rem/1.5 var(--mono); color: var(--green); }
+.route-group { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(260px, 1fr); gap: 20px; padding: 10px 8px; }
+.route-group + .route-group { border-top: 1px solid var(--line); }
+.route-copy p, .route-copy .check { font-size: .92rem; margin-top: 4px; white-space: pre-wrap; }
+.route-group summary { padding-block: 6px; font-size: .84rem; }
+.route-group .caption { color: var(--green); font-weight: 600; }
+.route-edit, .route-edit label { min-width: 0; }
+.route-edit fieldset:not([hidden]) { padding: 0; border: 0; gap: 0; }
+.route-edit .link { text-align: left; overflow-wrap: anywhere; }
+.route-edit .fields { grid-template-columns: 1fr 1fr; margin-bottom: 8px; }
+.route-edit :is(input, select, textarea) { font-size: .92rem; margin-top: 4px; }
+.command-result { overflow-wrap: anywhere; }
+.command-result[aria-selected=true] { box-shadow: inset 3px 0 var(--green); }
+@media (min-width: 901px) {
+  .batch-tools:has(#review-batch:enabled) { top: 72px; }
+  .review :is(input, select, button, summary):focus-visible { scroll-margin-top: 160px; }
+}
+@media (max-width: 700px) {
+  .route-group { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .plan-line { grid-template-columns: minmax(0, 1fr); }
+  .plan-date { margin-left: 34px; }
+  .sheet-end .actions, .batch-tools > .actions { width: 100%; gap: 8px; }
+  .batch-tools > .actions button { flex: 1; padding-inline: 8px; }
+  .review :is(input, select, button, summary) { scroll-margin-top: 156px; }
+  .batch-sheet { gap: 8px; }
+  .sheet-list { max-height: 45dvh; }
+  .sheet-end { padding-top: 8px; }
+  .route-group summary, .plan-line summary { min-height: 44px; padding-block: 10px; }
+  .sheet-list :is(input, select, button, textarea, summary) { scroll-margin-block: 12px 100px; }
+  .roadmap .sheet-list, .capture-list .sheet-list { max-height: none; }
+  .plan-line, .route-group { padding-inline: 4px; }
+}
 @media (max-width: 1100px) {
   nav { gap: 16px; }
   .intro .actions { gap: 8px; }
@@ -471,7 +527,7 @@ label select { text-overflow: ellipsis; }
   .fields.target label:first-child { grid-column: 1 / -1; }
   .batch-tools { row-gap: 4px; }
   .batch-tools button { width: 100%; }
-  .review :is(input, select, button, summary) { scroll-margin-top: 120px; }
+  .review :is(input, select, button, summary) { scroll-margin-top: 156px; }
   .intro .toggle { flex-wrap: wrap; }
   .intro .actions .toggle button { padding-inline: 6px; }
   .kickoff, .outcome, #answer { padding: 16px; }

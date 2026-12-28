@@ -175,8 +175,11 @@ const Insights = (() => {
         const shared = [anchor, ...ranked.map(([t]) => t).filter(t =>
           t !== anchor && group.every(row => row.terms.has(t)))].slice(0, 3).map(t => seed.terms.get(t));
         if (group.length < 2 || !group.every(row => remaining.has(row) && row.terms.has(anchor))) continue;
-        const title = shared.join(' / ').slice(0, 72);
-        groups.push({ title: title[0].toUpperCase() + title.slice(1), shared, notes: group.map(row => row.note), pass: passes });
+        const label = shared.join(' / ').slice(0, 72);
+        const topic = label[0].toUpperCase() + label.slice(1);
+        const request = requestText(seed.note);
+        const title = group.every(row => requestText(row.note) === request) ? draftTitle(request, topic) : '';
+        groups.push({ title, topic, shared, notes: group.map(row => row.note), pass: passes });
         for (const row of group) remaining.delete(row);
       }
     }
@@ -184,12 +187,77 @@ const Insights = (() => {
       examined: pool.length, unmatched: remaining.size };
   }
 
-  function draftTitle(text) {
-    const label = [...terms(text).values()].slice(0, 4).join(' ') || text.trim();
-    return (label[0].toUpperCase() + label.slice(1)).replace(/[\r\n]+/g, ' ').slice(0, 72);
+  // Shared keywords can omit or reorder a condition. Never truncate a request into a commitment.
+  function draftTitle(text, topic = '') {
+    const label = text.trim().replace(/\s+/g, ' ');
+    if (label.length > 72) return '';
+    return topic.replaceAll(' / ', ' ').toLowerCase() === label.toLowerCase() ? topic : label;
   }
 
-  return { normalize, duplicates, pending, search, plan, reviewer, route, stageLabels, replay, discover, draftTitle };
+  // Remove request openers only. Differences in numbers, negations and other details matter.
+  function requestText(note) {
+    const text = note.text.trim();
+    return text.replace(/^(?:please\s+|(?:can|could|would) (?:we|you|i)\s+|(?:i|we) (?:would like|want|need)\s+|how about\s+)(?:(?:please|have|offer|provide|get)\s+)*/i, '') || text;
+  }
+
+  // A suggestion is not a confirmed repeat. Keep weak, mixed and re-opened labels out of bulk defaults.
+  function reviewGroups(project, rows, edits, cutoff) {
+    const predict = reviewer(project.notes);
+    const titles = new Set(project.ideas.map(i => i.title.trim().toLowerCase()));
+    const fixed = new Map(), fresh = [];
+    const matches = new Map(), predictions = new Map();
+    for (const note of rows) {
+      if (!predictions.has(note.text)) predictions.set(note.text, predict(note.text, cutoff));
+      const match = predictions.get(note.text);
+      matches.set(note.id, match);
+      const manual = edits.has(note.id);
+      const exact = match.suggested && match.note.text.trim() === note.text.trim();
+      if (!manual && !note.reviews?.length && !match.hold && !match.suggested) {
+        fresh.push(note);
+        continue;
+      }
+      const target = manual ? edits.get(note.id) : !note.reviews?.length && exact ? match.suggested : '';
+      const why = manual ? 'Your route' : note.reviews?.length ? 'Previously reviewed' :
+        match.hold || (exact ? 'Matches confirmed wording' : 'Check the suggestion');
+      const combine = !manual && !note.reviews?.length && !exact && match.suggested;
+      const key = JSON.stringify([combine || note.text, target, why]);
+      if (!fixed.has(key)) fixed.set(key, { notes: [], target, why, suggestion: match.suggested });
+      fixed.get(key).notes.push(note);
+    }
+    const groups = [...fixed.values()];
+    const grouped = new Set();
+    for (const group of discover(fresh).groups) {
+      group.notes.forEach(note => grouped.add(note.id));
+      const repeated = group.notes.every(n => n.text === group.notes[0].text);
+      const requests = new Map();
+      for (const note of group.notes) {
+        const text = requestText(note);
+        if (!requests.has(text)) requests.set(text, []);
+        requests.get(text).push(note);
+      }
+      const [text, matching] = [...requests].sort((a, b) => b[1].length - a[1].length)[0];
+      const people = new Set(matching.map(n => n.person.trim().toLowerCase()));
+      const sameRequest = requests.size === 1;
+      const majority = matching.length > group.notes.length / 2;
+      const title = majority ? draftTitle(text, group.topic) : '';
+      const name = title.toLowerCase();
+      const strong = !!title && group.pass === 1 && (repeated || group.shared.length >= 2) && people.size > 1 && !titles.has(name);
+      const draft = strong && sameRequest;
+      if (draft) titles.add(name);
+      const subset = strong && !sameRequest ?
+        { text, ids: new Set(matching.map(n => n.id)) } : null;
+      groups.push({ notes: group.notes, title, target: draft ? 'new' : '',
+        summary: sameRequest && !repeated ? text : null, subset,
+        why: repeated ? 'Identical wording' : sameRequest ? 'Same request, different openings' : 'Shared words: ' + group.shared.join(', ') });
+    }
+    for (const note of fresh) {
+      if (!grouped.has(note.id)) groups.push({ notes: [note], target: '', why: 'No match' });
+    }
+    return { groups: groups.sort((a, b) => Number(!!b.subset) - Number(!!a.subset) ||
+      Number(!a.target) - Number(!b.target) || b.notes.length - a.notes.length), matches };
+  }
+
+  return { normalize, duplicates, pending, search, plan, reviewer, route, stageLabels, replay, discover, draftTitle, reviewGroups };
 })();
 
 if (typeof module !== 'undefined') module.exports = Insights;
