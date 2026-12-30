@@ -63,11 +63,14 @@ function tourGuide() {
 
 function today() {
   const project = board();
-  const { due, upcoming, changed, unplanned, reconsider } = FollowUp.agenda(project, shownDay);
+  const agenda = FollowUp.agenda(project, shownDay);
+  const { due, upcoming, changed, unplanned, reconsider } = agenda;
+  const advice = Guidance.suggestions(project, shownDay, agenda);
+  const reviews = new Map(advice.filter(a => a.kind === 'review').map(a => [a.id, a]));
   const work = FollowUp.workload(project.tasks, shownDay);
   const pending = inbox().length;
   const top = Desk.rank(project, app.mode)[0];
-  const row = ({ item, index, change }) => `<div class="agenda-item">
+  const row = ({ item, index, change }) => !change && reviews.has(index) ? suggestionRow(reviews.get(index)) : `<div class="agenda-item">
     <div><b>${esc(item.title)}</b><p>${change ? esc(change) : item.plan ?
       `${esc(item.plan.owner)} · ${esc(FollowUp.target(item.plan))} · ${item.plan.due < shownDay ? 'Overdue · ' : ''}${shortDate(item.plan.due)}` : 'No target or review date yet'}</p></div>
     ${change && item.kind === 'direct' ? `<a href="#${decisionAnchor(item.uid)}">Revisit →</a>` :
@@ -82,15 +85,15 @@ function today() {
     `<div class="daily-summary" aria-label="Desk overview">
       <button data-action="focus-tasks"><strong>${Planner.select(project.tasks, { scope: 'today' }, shownDay).length}</strong> due or planned by today</button>
       <button data-action="blocked-tasks"><strong>${work.blocked.length}</strong> blocked</button>
-      <button data-action="follow-ups"><strong>${due.length}</strong> outcome reviews due</button>
+      <button data-action="follow-ups"><strong>${due.length}</strong> outcome review${due.length === 1 ? '' : 's'} due</button>
       <span class="caption">${work.finished.length} completed today · All owners</span>
     </div><div class="spread daily">
       ${taskPanel(project)}
       <aside>
-      ${portfolioPulse()}
+      ${portfolioPulse(advice)}
       <section class="paper agenda">
-        <div class="row tools"><h2>Decision reviews</h2>${project.ideas.length ? '<button class="link" data-action="ask">Ask the desk</button>' : ''}</div>
-        ${due.length ? '<button class="link" data-action="follow-ups">Prepare follow-ups →</button>' : ''}
+        <div class="row tools"><h2>Decision reviews</h2>
+          ${due.length ? '<button class="link" data-action="follow-ups">Prepare follow-ups →</button>' : ''}</div>
         ${section('Review now', due)}
         ${section('You chose to reconsider', reconsider)}
         ${section('Changed since the last call', changed)}
@@ -278,27 +281,48 @@ function roadmapDialog(picks, budget, weights, latest) {
   };
 }
 
+function suggestionRow({ title, reason, action, id, label }) {
+  return `<div class="agenda-item suggestion"><div><b>${esc(title)}</b><p>${esc(reason)}</p></div>
+    <button class="link" data-action="${esc(action)}" data-id="${esc(id ?? '')}">${esc(label)} →</button></div>`;
+}
+
 function assistantDialog(id) {
   const project = board();
   const ranking = Desk.rank(project, app.mode);
-  if (!ranking.length) {
-    show('Ask the desk', `<p>I need at least one idea to compare priorities. Start with the shared terms in your inbox or turn a single note into an idea.</p>
-      <button class="primary" data-action="discover">Find themes →</button>`);
-    return;
-  }
-  const questions = [['why', 'Why this rank?'], ['gaps', 'What evidence is missing?'],
-    ['effort', 'What if effort doubles?'], ['change', 'What changed since the decision?']];
-  show('Ask the desk', `<p class="note">Answers use this desk’s links, estimates and results. No external model.</p>
-    <label>Idea<select id="ask-idea">${ranking.map(idea => choice(idea.id, idea.title, id)).join('')}</select></label>
-    <label class="question">Question<select id="ask-question">${questions.map(([key, label]) => choice(key, label)).join('')}</select></label>
+  const today = FollowUp.currentDate();
+  const questions = [['needs', 'What needs me?'], ['fits', 'What fits before my next meeting?']];
+  if (ranking.length) questions.push(['why', 'Why this rank?'], ['gaps', 'What evidence is missing?'],
+    ['effort', 'What if effort doubles?'], ['change', 'What changed since the decision?']);
+  show('Ask the desk', `<p class="note">Based on this desk’s records. No external model. Nothing changes until you save.</p>
+    <label>Question<select id="ask-question">${questions.map(([key, label]) => choice(key, label, id ? 'why' : 'needs')).join('')}</select></label>
+    <label class="question" hidden>Time available<select id="ask-minutes">${[15, 30, 45, 60, 90].map(n => choice(n, n + ' minutes', 30)).join('')}</select></label>
+    <label class="question" hidden>Idea<select id="ask-idea">${ranking.map(idea => choice(idea.id, idea.title, id)).join('')}</select></label>
     <div id="answer" aria-live="polite"></div>`);
   function answer() {
+    const question = $('#ask-question').value;
+    const fits = question === 'fits';
+    const desk = fits || question === 'needs';
+    $('#ask-idea').parentElement.hidden = desk;
+    $('#ask-minutes').parentElement.hidden = !fits;
+    $('#answer').classList.toggle('desk-advice', desk);
+    if (desk) {
+      const rows = fits ? Guidance.fits(project, today, Number($('#ask-minutes').value)) : Guidance.suggestions(project, today);
+      const hint = fits ? esc(settings().owner) + ' · Each task fits individually. Today’s picks first. Unknown estimates reserve ' +
+        settings().allowance + ' min.' : 'All owners · Blockers and reviews first. Meetings through tomorrow.';
+      const empty = fits ? 'No ready task fits this gap. Try a longer window or add an estimate.' :
+        'No pressing follow-ups found. Plan your day or start a new commitment.';
+      $('#answer').innerHTML = `<p class="note">${hint}</p>
+        ${rows.map(suggestionRow).join('') || `<p>${empty}</p>
+          <div class="actions"><button class="link" data-action="plan-owner">Plan my day</button>
+          <button class="link" data-action="task">+ Add task</button></div>`}`;
+      return;
+    }
     const idea = ranking.find(row => row.id === $('#ask-idea').value);
     const other = ranking.find(row => row.id !== idea.id && row.reach);
     const { item: last, result, resultPlan } = FollowUp.latestByIdea(project.decisions).get(idea.id) || {};
     const comparison = result && FollowUp.compare(resultPlan, result.actual);
     let title, body;
-    switch ($('#ask-question').value) {
+    switch (question) {
       case 'why':
         title = 'Rank ' + (ranking.indexOf(idea) + 1) + ' of ' + ranking.length;
         body = Desk.formula({ ...idea, mode: app.mode }) + ' = ' + score(idea.score) + ' points. ' +
@@ -337,7 +361,7 @@ function assistantDialog(id) {
       ${idea.evidence.length ? quote(idea.evidence[0]) : ''}
       <button class="link" data-action="inspect" data-id="${esc(idea.id)}">Review idea →</button>`;
   }
-  $('#ask-idea').onchange = $('#ask-question').onchange = answer;
+  $('#ask-idea').onchange = $('#ask-question').onchange = $('#ask-minutes').onchange = answer;
   answer();
 }
 

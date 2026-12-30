@@ -20,6 +20,7 @@ function initial() {
 }
 
 let store;
+let browserStore;
 let app;
 let writing = 0;
 let savingDialog = false;
@@ -29,7 +30,8 @@ let switchVersion = 0;
 let storageLabel;
 const storageStatus = $('#storage');
 try {
-  store = deskStore(initial, localStorage, navigator.locks);
+  browserStore = deskStore(initial, localStorage, navigator.locks, DeskAlerts);
+  store = browserStore;
   app = store.read();
   // A first visit needs room for the full initial state. Never probe with the desk itself.
   const probe = store.key + ':probe';
@@ -47,7 +49,13 @@ try {
   storageStatus.classList.add('warning');
   main.before(storageStatus);
 }
+const memoryOnly = store !== browserStore;
 storageStatus.textContent = storageLabel;
+// Notification clicks open their own desk, without switching any existing tab.
+if (['#today-own', '#today-sample'].includes(location.hash)) {
+  app.active = location.hash.slice(7);
+  history.replaceState(null, '', '#today');
+}
 
 let selected;
 let filter = 'open';
@@ -129,11 +137,15 @@ async function save(change, preference) {
   const { active } = app;
   const previous = dialog ? dialogBoard : board();
   try {
+    // Opt-out is the only persistent edit allowed from a temporary tab. Never copy its workspace.
+    if (memoryOnly && preference === 'disable-alert') {
+      await browserStore.write(state => change(state[active], previous, state));
+    }
     const latest = await store.write(state => {
       if (cancelled()) throw new DeskError('Workspace switch cancelled.');
       change(state[active], previous, state);
       state.started = true;
-    });
+    }, preference === 'background');
     // Back/Forward can dismiss a dialog while its save waits for another tab.
     if (cancelled() || (dialog && (!modal.open || !dialog.isConnected))) return false;
     // Background saves are applied by sync, after any newer draft has closed.
@@ -141,7 +153,7 @@ async function save(change, preference) {
     else if (preference === 'mode') app.mode = latest.mode;
     // Preference dialogs leave the rendered desk intact so sync can detect edits on close.
     else if (dialog && !preference) app[active] = latest[active];
-    storageStatus.textContent = storageLabel;
+    storageStatus.textContent = store.alertError ? 'Saved · Background checks could not refresh. Check Reminders.' : storageLabel;
     return true;
   } catch (error) {
     if (cancelled()) return false;
@@ -187,10 +199,12 @@ async function saveBatch(change, destination, filters) {
 
 function batchReceipt() {
   if (!lastBatch) return '';
-  if (lastBatch.desk !== app.active || JSON.stringify(lastBatch.after) !== JSON.stringify(board())) {
-    lastBatch = undefined;
-    return '';
+  if (lastBatch.desk !== app.active) lastBatch = undefined;
+  else if (JSON.stringify(lastBatch.after) !== JSON.stringify(board())) {
+    const before = Routine.advance(lastBatch.before, lastBatch.after, board(), shownDay);
+    lastBatch = before ? { ...lastBatch, before, after: board() } : undefined;
   }
+  if (!lastBatch) return '';
   return `<div class="batch-receipt row tools"><p role="status">${esc(lastBatch.message)}</p>
     <div class="actions"><button class="link" data-action="undo-batch">Undo change</button>
       <button class="link" data-action="dismiss-batch">Dismiss</button></div></div>`;
@@ -429,7 +443,7 @@ function decisions() {
   const follow = board().decisions.some(item => item.plan?.due && item.plan.due <= shownDay)
     ? '<button class="primary" data-action="follow-ups">Prepare follow-ups</button>' : '';
   return intro('Decision log', 'Record a call directly or save ranked evidence from the backlog. Check the result against your original rationale.',
-    (board().ideas.length ? askDesk : '') + follow + '<button class="primary" data-action="direct">+ Record decision</button>') +
+    askDesk + follow + '<button class="primary" data-action="direct">+ Record decision</button>') +
     (board().decisions.map((item, i) => {
       const direct = item.kind === 'direct';
       const change = !direct && FollowUp.signal(item, ranks[item.mode]);
@@ -460,6 +474,7 @@ function decisions() {
 }
 
 function render() {
+  const filterControl = document.activeElement.closest('.task-filters [id], .search-tools [id], #outcome, #first-only');
   const pages = { welcome, today, portfolio: portfolioPage, meetings: meetingsPage, weekly: weeklyReview,
     backlog, inbox: review, evaluation: laboratory, decisions };
   const hash = location.hash.slice(1);
@@ -488,6 +503,15 @@ function render() {
   if (view === 'inbox') renderQueue();
   if (view === 'evaluation' && labMode === 'sample') evaluateLab();
   if (view === 'evaluation' && labMode === 'reviews') previewReviews(threshold());
+  if (filterControl) {
+    const control = document.getElementById(filterControl.id);
+    const details = control?.closest('details');
+    if (details) details.open = true;
+    control?.focus({ preventScroll: true });
+    if (filterControl.type === 'search') {
+      control?.setSelectionRange(filterControl.selectionStart, filterControl.selectionEnd, filterControl.selectionDirection);
+    }
+  }
 }
 
 function workspaceDialog() {
@@ -546,6 +570,7 @@ function recordDialog() {
   for (const [toggle, section] of [['#track', '#plan'], ['#start-task', '#first-task']]) {
     $(toggle).onchange = event => { $(section).hidden = $(section).disabled = !event.target.checked; };
   }
+  setupRepeat();
 }
 
 function quote(note) {
@@ -583,12 +608,14 @@ function download(filename, contents, type) {
 }
 
 function inventory(project) {
-  return [count(project.tasks?.length || 0, 'task'), count(project.ideas.length, 'idea'), count(project.notes.length, 'note'),
+  return [count(project.tasks?.length || 0, 'task'), count(project.tasks?.filter(t => t.repeat).length || 0, 'repeat schedule'),
+    count(project.ideas.length, 'idea'), count(project.notes.length, 'note'),
     count(project.decisions.length, 'decision'), count(project.views?.length || 0, 'saved view'),
     count(project.initiatives?.length || 0, 'initiative'), count(project.goals?.length || 0, 'goal'),
     count(project.meetings?.length || 0, 'meeting'), count(project.drafts?.length || 0, 'meeting draft'),
     count(project.formats?.length || 0, 'custom format'),
-    project.preferences ? 'Custom preferences' : 'Default preferences'].join(' · ');
+    project.preferences ? 'Custom preferences' : 'Default preferences',
+    project.preferences?.autoPlan ? 'Auto-plan on' : 'Auto-plan off'].join(' · ');
 }
 
 function downloadBackup() {
@@ -691,12 +718,14 @@ function replaceDialog(replacement, reset = false) {
   confirmDialog(reset ? 'Discard changes?' : 'Restore ' + name + '?',
     `<p>This replaces <b>${name}</b> only. It cannot be undone.</p>
       <h3>Current desk</h3><p>${inventory(board())}</p>
-      <h3>${reset ? 'After reset' : 'From backup'}</h3><p>${inventory(replacement)}</p>`,
+      <h3>${reset ? 'After reset' : 'From backup'}</h3><p>${inventory(replacement)}</p>
+      <p class="note">${memoryOnly ? 'This temporary copy won’t change saved alerts. Turn them off in Reminders.' :
+        'Browser alerts will turn off.'} Active schedules catch up on return. Auto-plan uses the restored desk’s settings.</p>`,
     reset ? 'Discard changes' : 'Replace ' + name, async () => {
       if (!await save((project, previous, state) => {
         requireCurrent(previous, project);
         Workspace.replace(project, replacement);
-        if (state.reminders) delete state.reminders[app.active];
+        if (!memoryOnly && state.reminders) delete state.reminders[app.active];
       })) return;
       selected = undefined;
       filter = 'open';
@@ -720,8 +749,9 @@ function removeDialog(kind, id) {
     description = esc(board().notes.find(item => item.id === Number(id)).text) +
       '</p><p>Saved decisions keep their copies of this quote.';
   } else if (kind === 'task') {
-    description = esc(board().tasks.find(task => task.id === Number(id)).title) +
-      '</p><p>The linked decision and evidence will not change.';
+    const task = board().tasks.find(task => task.id === Number(id));
+    description = esc(task.title) + '</p><p>' + (task.repeat ? 'This also stops future repeats. ' : '') +
+      'The linked decision and evidence will not change.';
   } else {
     const decision = board().decisions[Number(id)];
     description = `<b>${esc(decision.call)}: ${esc(decision.title)}</b></p><p>${esc(decision.reason)}</p><p>Tasks stay on Today but lose this link. The original notes and ideas will not change.`;
@@ -758,6 +788,7 @@ async function switchBoard(name, start = false, destination = 'today') {
   modal.close();
   go(tour ? 'backlog' : destination);
   focusPage();
+  refreshDay();
 }
 
 async function act(action, id) {
@@ -804,7 +835,7 @@ async function act(action, id) {
     case 'dismiss-batch':
       lastBatch = undefined;
       $('.batch-receipt')?.remove();
-      main.focus();
+      main.focus({ preventScroll: true });
       break;
     case 'group-review': groupReviewDialog(); break;
     case 'start': await switchBoard(id, true); break;
@@ -814,18 +845,27 @@ async function act(action, id) {
       tour = Number(id);
       go(tour === 2 ? 'inbox' : tour === 3 ? 'backlog' : view);
       break;
-    case 'ask': assistantDialog(id || selected); break;
+    case 'ask': assistantDialog(id || (view === 'backlog' ? selected : undefined)); break;
     case 'capacity': capacityDialog(); break;
     case 'reset-scenario':
       delete scenarios[app.active];
       capacityDialog();
       break;
     case 'task': taskDialog(id); break;
+    case 'repeats': repeatsDialog(); break;
     case 'paste-tasks': pasteTasksDialog(); break;
     case 'follow-ups': followUpsDialog(); break;
     case 'plan-day': planDayDialog(); break;
+    case 'plan-owner': planDayDialog(settings().owner, id === 'adjust'); break;
+    case 'adjust-plan': planDayDialog(board().lastPlan.owner, true); break;
+    case 'undo-plan': await undoPlan(); break;
     case 'linked-task': taskDialog(null, Number(id)); break;
-    case 'task-date': modal.querySelector('[name=taskDue]').value = FollowUp.later(Number(id)); break;
+    case 'task-date': {
+      const due = modal.querySelector('[name=taskDue]');
+      due.value = FollowUp.later(Number(id));
+      due.dispatchEvent(new Event('input', { bubbles: true }));
+      break;
+    }
     case 'task-view':
       taskView = id;
       render();
@@ -918,7 +958,9 @@ async function act(action, id) {
         <p>In Portfolio, open an initiative and choose Prepare meeting. See what changed since the last session. Capture decisions, questions and actions together, or save a draft to finish later.</p>
         <h3>Follow through</h3>
         <p>Use Today to plan work and review outcomes. Completing a task doesn’t change a goal. Log a reading in Portfolio and choose an audience for your brief.</p>
-        <p>Customize desk sets your planning limits, owner and review dates. Create reusable agendas under Meetings.</p>
+        <p>Ask the desk explains what needs attention or what fits in a short gap. Each answer uses this desk’s own records.</p>
+        <p>Choose Repeat on a task to bring it back after completion. In Customize desk, turn on automatic planning for the default owner. Adjust the picks on Today without moving deadlines.</p>
+        <p>Use Reminders for local alerts or a private calendar check-in. Create reusable agendas under Meetings.</p>
         <h3>Rank ideas</h3>
         <p>Reach counts distinct member IDs per idea. Value per day multiplies reach by estimated impact (1 to 3), then divides by estimated work days. Ties favor reach, then less effort, then ID.</p>
         <p>These are points, not revenue or forecasts. One repeated request counts once. Different ideas can help the same member.</p>
@@ -1127,7 +1169,7 @@ document.addEventListener('submit', async event => {
       if (!item.plan) item.plan = makePlan(data);
       else {
         item.plan.phase = data.get('phase');
-        item.plan.due = data.get('due') || null;
+        Workspace.setReviewDate(project, item, data.get('due') || null);
         if (kind === 'result') {
           const now = new Date();
           item.plan.results.push({ date: FollowUp.currentDate(now), at: now.toISOString(), actual: Number(data.get('actual')), phase: item.plan.phase,
@@ -1178,13 +1220,47 @@ window.addEventListener('hashchange', () => {
   focusPage();
 });
 
-function refreshDay() {
-  if (!modal.open && !document.hidden && shownDay !== FollowUp.currentDate() &&
-      ['today', 'weekly', 'decisions', 'portfolio', 'meetings'].includes(view)) render();
+function editingDesk() {
+  const field = document.activeElement;
+  return modal.open || field.matches('textarea, [contenteditable], input, select') &&
+    !field.closest('.task-filters, .search-tools, #outcome, #first-only');
+}
+
+async function runRoutine(today) {
+  const desk = app.active;
+  let changes;
+  writing++;
+  try {
+    await store.write((state, skip) => {
+      if (editingDesk() || document.hidden || writing !== 1 || app.active !== desk || today !== FollowUp.currentDate()) return skip;
+      changes = Routine.run(state[desk], today);
+      if (!changes) return skip;
+    });
+    if (changes && desk === app.active && !modal.open) {
+      const updates = [changes.created.length && 'Added ' + count(changes.created.length, 'repeat task'),
+        changes.added.length && 'Planned ' + count(changes.added.length, 'task') + ' for today'].filter(Boolean);
+      if (updates.length) flash(updates.join(' · ') + '.');
+      storageStatus.textContent = store.alertError ? 'Saved · Background checks could not refresh. Check Reminders.' : storageLabel;
+    }
+  } catch {
+    if (desk === app.active) storageStatus.textContent = 'Could not save daily updates. Check browser storage. Will retry on return.';
+  } finally {
+    writing--;
+    sync();
+  }
+}
+
+async function refreshDay() {
+  if (document.hidden) return checkReminders();
+  const today = FollowUp.currentDate();
+  if (!editingDesk() && !writing) {
+    if (Routine.pending(board(), today)) await runRoutine(today);
+    if (!editingDesk() && shownDay !== today && ['today', 'weekly', 'decisions', 'portfolio', 'meetings'].includes(view)) render();
+  }
   checkReminders();
 }
 document.addEventListener('visibilitychange', refreshDay);
-window.addEventListener('pageshow', checkReminders);
+window.addEventListener('pageshow', refreshDay);
 modal.addEventListener('close', refreshDay);
 setInterval(refreshDay, 60_000);
 render();

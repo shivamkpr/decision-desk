@@ -1,6 +1,7 @@
 'use strict';
 
 const DeskSearch = (() => {
+  const repeats = typeof module !== 'undefined' ? require('./repeats.js') : Repeats;
   function find(project, query, commands = []) {
     const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const initiatives = new Map((project.initiatives || []).map(i => [i.id, i.name]));
@@ -15,7 +16,9 @@ const DeskSearch = (() => {
         detail: initiatives.get(m.initiative) + ' · ' + m.format + ' · ' + m.at.slice(0, 10) + ' UTC',
         extra: [m.prompts, m.notes, m.questions].join(' ') })),
       (project.tasks || []).map(task => ({ kind: 'Task', id: task.id, title: task.title,
-        detail: task.owner + ' · ' + task.status + ' · Due ' + task.due, extra: [task.blocker, initiatives.get(task.initiative)].join(' ') })),
+        detail: task.owner + ' · ' + task.status + ' · Due ' + task.due +
+          (task.repeat ? ' · Repeat ' + repeats.label(task.repeat) + (task.repeat.paused ? ' · Paused' : '') : ''),
+        extra: [task.blocker, initiatives.get(task.initiative)].join(' ') })),
       project.ideas.map(idea => ({ kind: 'Idea', id: idea.id, title: idea.title,
         detail: idea.days + ' days · Impact ' + idea.impact + '/3', extra: idea.measure })),
       project.decisions.map(item => ({ kind: 'Decision', id: item.uid, date: item.date, title: item.title,
@@ -54,6 +57,8 @@ function searchDialog() {
   const commands = [
     { id: 'task', title: 'Add task', detail: 'Capture work with a deadline and planned date', action: 'task' },
     { id: 'plan-day', title: 'Plan my day', detail: 'Choose work without moving deadlines', action: 'plan-day' },
+    { id: 'ask', title: 'Ask the desk', detail: 'What needs me? Find work that fits a time limit', action: 'ask' },
+    { id: 'repeats', title: 'Repeating tasks', detail: 'Edit, pause or resume recurring work', action: 'repeats' },
     { id: 'paste-tasks', title: 'Paste tasks', detail: 'Preview a checklist or spreadsheet before saving', action: 'paste-tasks' },
     { id: 'follow-ups', title: 'Prepare follow-ups', detail: 'Create linked tasks for reviews that are due', action: 'follow-ups' },
     { id: 'prep', title: 'Prepare meeting', detail: 'Check changes and open questions', action: 'prep' },
@@ -64,7 +69,7 @@ function searchDialog() {
     { id: 'goal', title: 'New goal', detail: 'Set a measurable outcome', action: 'goal' },
     { id: 'meetings', title: 'Open meetings', detail: 'History and recurring conversations', page: 'meetings' },
     { id: 'format', title: 'New meeting format', detail: 'Reusable agenda template and cadence', action: 'format' },
-    { id: 'preferences', title: 'Customize desk', detail: 'Settings for owner, limits, alerts and briefs', action: 'preferences' },
+    { id: 'preferences', title: 'Customize desk', detail: 'Automatic planning, owner, limits, thresholds and briefs', action: 'preferences' },
     { id: 'import', title: 'Import notes', detail: 'Paste customer feedback or open CSV', action: 'import' },
     { id: 'note', title: 'Add feedback', detail: 'Capture a customer quote', action: 'note' },
     { id: 'idea', title: 'New idea', detail: 'Define an opportunity and outcome', action: 'idea' },
@@ -75,7 +80,7 @@ function searchDialog() {
     { id: 'decisions', title: 'Open decisions', detail: 'Rationale, alternatives and results', page: 'decisions' },
     { id: 'capacity', title: 'Plan capacity', detail: 'Compare work that fits the time available', action: 'capacity' },
     { id: 'backup', title: 'Download backup', detail: 'Export this desk as JSON', action: 'backup' },
-    { id: 'reminders', title: 'Reminders', detail: 'Opt-in local alerts and calendar export', action: 'reminders' },
+    { id: 'reminders', title: 'Reminders', detail: 'Local alerts, background checks and calendar check-ins', action: 'reminders' },
     { id: 'day-brief', title: 'Day brief', detail: 'Preview a handoff without sending it', action: 'day-brief' },
     { id: 'evaluation', title: 'Model lab', detail: 'Inspect suggestions and mistakes', page: 'evaluation' }
   ];

@@ -5,7 +5,7 @@ const FollowUp = (() => {
   const phases = ['Planned', 'In progress', 'Shipped', 'On hold', 'Stopped'];
   const directions = ['At least', 'At most'];
   const actions = ['Keep', 'Reconsider', 'Stop'];
-  const defaults = { owner: 'Me', focus: 3, minutes: 0, allowance: 30, escalate: 3, stale: 14, reviewDays: 14, audience: 'Team' };
+  const defaults = { owner: 'Me', focus: 3, minutes: 0, allowance: 30, escalate: 3, stale: 14, reviewDays: 14, audience: 'Team', autoPlan: false };
   const preferences = project => project.preferences || defaults;
   const currentDate = (date = new Date()) => {
     const year = date.getFullYear();
@@ -81,6 +81,7 @@ const FollowUp = (() => {
       if (result && (entry.item === item || result.at > (entry.result?.at || entry.item.date))) {
         entry.result = result;
         entry.resultPlan = item.plan;
+        entry.resultIndex = index;
       }
     });
     return latest;
@@ -100,17 +101,28 @@ const FollowUp = (() => {
         }
       }
     });
-    for (const { item, index, result, resultPlan } of latestByIdea(project.decisions).values()) {
+    for (const { item, index, result, resultIndex } of latestByIdea(project.decisions).values()) {
       if (!ranking[item.mode].some(idea => idea.id === item.id)) continue;
       const ref = { item, index };
       if (!item.plan && ['Build', 'Explore'].includes(item.call)) unplanned.push(ref);
-      const change = signal(item, ranking[item.mode]);
       if (result?.action === 'Reconsider') {
-        reconsider.push({ ...ref, change: [compare(resultPlan, result.actual).delta, result.lesson, change].filter(Boolean).join(' · ') });
-      } else if (change) changed.push({ ...ref, change });
+        const reviewed = project.decisions[resultIndex];
+        const change = signal(reviewed, ranking[reviewed.mode]);
+        reconsider.push({ item: reviewed, index: resultIndex,
+          change: [compare(reviewed.plan, result.actual).delta, result.lesson, change].filter(Boolean).join(' · ') });
+      } else {
+        const change = signal(item, ranking[item.mode]);
+        if (change) changed.push({ ...ref, change });
+      }
     }
     const byDate = (a, b) => a.item.plan.due.localeCompare(b.item.plan.due);
     return { due: due.sort(byDate), upcoming: upcoming.sort(byDate), unplanned, changed, reconsider };
+  }
+
+  function matchesReview(task, item) {
+    if (!item?.plan?.due || !item.uid || task.decision !== item.uid || task.repeat) return false;
+    return task.reviewRound !== undefined ? task.reviewRound === item.plan.results.length :
+      task.due === item.plan.due && task.title.trim().toLowerCase() === ('Review: ' + item.title).toLowerCase();
   }
 
   function reviewTasks(project, today = currentDate()) {
@@ -126,9 +138,7 @@ const FollowUp = (() => {
       const { due, owner, results } = item.plan;
       const title = 'Review: ' + item.title;
       // A review can be rescheduled or its task renamed. A recorded result begins the next round.
-      const existing = linked.get(item.uid)?.find(task => task.reviewRound !== undefined ?
-        task.reviewRound === results.length :
-        task.title.trim().toLowerCase() === title.toLowerCase() && task.due === due);
+      const existing = linked.get(item.uid)?.find(task => matchesReview(task, item));
       rows.push({ item, index, existing, task: { title, owner, due, status: 'Open', reviewRound: results.length } });
     });
     return rows.sort((a, b) => a.task.due.localeCompare(b.task.due));
@@ -249,7 +259,7 @@ const FollowUp = (() => {
     return lines.join('\n') + '\n';
   }
 
-  return { phases, directions, actions, preferences, currentDate, later, deadlines, compare, signal, latestByIdea, agenda,
+  return { phases, directions, actions, preferences, currentDate, later, deadlines, compare, signal, latestByIdea, agenda, matchesReview,
     workload, reviewTasks, blockerLabel, measured, target, brief, dayBrief, capacityBrief, plain };
 })();
 

@@ -73,25 +73,38 @@ const Planner = (() => {
     }).sort(compare);
   }
 
-  function dayPlan(project, today = follow.currentDate(), owner = '') {
+  function dayPlan(project, today = follow.currentDate(), owner = '', signals = new Map()) {
     const { focus, minutes, allowance } = follow.preferences(project);
     const open = select(project.tasks, { owner }, today);
     const ready = open.filter(task => !task.blocker);
+    // Keep overdue work first. Within a date band, prefer a linked review or meeting over a tie on ID.
+    const band = task => task.due < today ? 0 : task.due === today || task.planned && task.planned <= today ? 1 : 2;
+    if (signals.size) ready.sort((a, b) => band(a) - band(b) || (a.priority ?? 2) - (b.priority ?? 2) ||
+      (signals.get(b.id)?.weight || 0) - (signals.get(a.id)?.weight || 0));
     const blocked = open.filter(task => task.blocker);
     const reviews = follow.reviewTasks(project, today).filter(row => !owner || row.task.owner === owner);
     const picks = new Set(ready.filter(task => task.planned === today).map(task => task.id));
     let used = ready.reduce((sum, task) => sum + (picks.has(task.id) ? task.estimate || allowance : 0), 0);
+    const reasons = new Map(), overflow = [];
     for (const task of ready) {
-      if (picks.size >= focus) break;
-      if (picks.has(task.id) || task.planned && task.planned > today) continue;
+      const signal = signals.get(task.id);
       const cost = task.estimate || allowance;
-      if (minutes && used + cost > minutes) continue;
-      if (task.due <= today || task.planned || task.status === 'In progress') {
+      const why = task.due < today ? 'Overdue' : task.due === today ? 'Due today' :
+        task.planned && task.planned < today ? 'Missed work date' : task.status === 'In progress' ? 'In progress' : '';
+      let reason = picks.has(task.id) ? 'Already planned' : task.planned > today ? 'Planned for later' :
+        signal?.hold ? signal.reason : !why && !signal?.weight ? 'Not due yet' : '';
+      if (!reason && (picks.size >= focus || minutes && used + cost > minutes)) {
+        reason = picks.size >= focus ? 'Focus limit reached' : cost + ' min needed, ' + Math.max(0, minutes - used) + ' left';
+        overflow.push(task);
+      }
+      if (!reason) {
         picks.add(task.id);
         used += cost;
+        reason = why;
       }
+      reasons.set(task.id, [reason, signal && signal.reason !== reason ? signal.reason : ''].filter(Boolean).join(' · '));
     }
-    return { ready, blocked, reviews, picks };
+    return { ready, blocked, reviews, picks, reasons, overflow };
   }
 
   function weekly(project, today = follow.currentDate()) {

@@ -4,6 +4,7 @@ const Workspace = (() => {
   const engine = typeof module !== 'undefined' ? require('./engine.js') : Desk;
   const follow = typeof module !== 'undefined' ? require('./followup.js') : FollowUp;
   const planner = typeof module !== 'undefined' ? require('./planner.js') : Planner;
+  const repeats = typeof module !== 'undefined' ? require('./repeats.js') : Repeats;
   const sources = ['Interview', 'Survey', 'Support', 'Other'];
   const calls = ['Build', 'Explore', 'Defer', 'Decline'];
   const taskStates = ['Open', 'In progress', 'Blocked', 'Done'];
@@ -34,7 +35,7 @@ const Workspace = (() => {
     return p === undefined || (fields(p, Object.keys(follow.preferences({}))) && named(p.owner, 48) &&
       bounded(p.focus, 1, 20) && bounded(p.minutes, 0, 1440) && bounded(p.allowance, 1, 1440) &&
       bounded(p.escalate, 0, 90) && bounded(p.stale, 1, 365) && bounded(p.reviewDays, 1, 365) &&
-      audiences.includes(p.audience));
+      audiences.includes(p.audience) && (p.autoPlan === undefined || typeof p.autoPlan === 'boolean'));
   }
 
   function validGoal(goal) {
@@ -78,7 +79,16 @@ const Workspace = (() => {
       if (!Array.isArray(rows) || !rows.every(valid) || !unique(rows.map(row => row.id)) ||
           !unique(rows.map(row => row.name.toLowerCase()))) throw new Error('Check ' + label + ' names, IDs and details.');
     };
-    if (!validPreferences(project.preferences)) throw new Error('Check desk preferences and planning limits.');
+    const plan = project.lastPlan;
+    if (!validPreferences(project.preferences) || plan !== undefined &&
+        !(fields(plan, ['day', 'owner', 'added']) && day(plan.day) && named(plan.owner, 48) &&
+          Array.isArray(plan.added) && plan.added.length <= 20 && plan.added.every(positive) && unique(plan.added))) {
+      throw new Error('Check desk preferences and planning limits.');
+    }
+    if (plan?.added.some(id => !project.tasks?.some(t =>
+      t.id === id && !t.completed && t.owner === plan.owner && t.planned === plan.day))) {
+      throw new Error('Check automatic plan task links.');
+    }
     collection(goals, validGoal, 'goal');
     const goalIds = new Set(goals.map(g => g.id));
     collection(initiatives, i => fields(i, ['id', 'name', 'owner', 'brief', 'goal', 'created', 'archived']) &&
@@ -177,8 +187,9 @@ const Workspace = (() => {
 
   function validTask(task, decisions) {
     return fields(task, ['id', 'title', 'owner', 'due', 'status', 'decision', 'blockedSince', 'blocker', 'completed',
-      'planned', 'priority', 'estimate', 'reviewRound', 'initiative', 'meeting']) &&
+      'planned', 'priority', 'estimate', 'reviewRound', 'initiative', 'meeting', 'repeat']) &&
       positive(task.id) && singleLine(task.title, 140) && singleLine(task.owner, 48) && day(task.due) &&
+      (!Object.hasOwn(task, 'repeat') || task.reviewRound === undefined && repeats.valid(task.repeat, task.due)) &&
       (!Object.hasOwn(task, 'planned') || task.planned === null || day(task.planned)) &&
       (!Object.hasOwn(task, 'priority') || [1, 2, 3].includes(task.priority)) &&
       (!Object.hasOwn(task, 'estimate') || Number.isInteger(task.estimate) && task.estimate >= 0 && task.estimate <= 1440) &&
@@ -230,7 +241,7 @@ const Workspace = (() => {
 
   function validate(project, name) {
     if (!fields(project, ['name', 'ideas', 'notes', 'decisions', 'lastId', 'tasks', 'views',
-      'goals', 'initiatives', 'meetings', 'drafts', 'formats', 'preferences']) ||
+      'goals', 'initiatives', 'meetings', 'drafts', 'formats', 'preferences', 'lastPlan']) ||
         !['My desk', 'Kiln Club'].includes(name) || project.name !== name ||
         ![project.ideas, project.notes, project.decisions].every(Array.isArray)) {
       throw new Error('Invalid workspace. Restore a backup of ' + name + ' only.');
@@ -269,15 +280,15 @@ const Workspace = (() => {
   }
 
   function backup(project) {
-    return JSON.stringify({ format: 'decision-desk', version: 5, workspace: validate(project, project.name) });
+    return JSON.stringify({ format: 'decision-desk', version: 6, workspace: validate(project, project.name) });
   }
 
   function restore(raw, name) {
     let data;
     try { data = JSON.parse(raw); }
     catch { throw new Error('This file is not valid JSON. Choose a Decision Desk backup.'); }
-    if (!fields(data, ['format', 'version', 'workspace']) || data.format !== 'decision-desk' || ![1, 2, 3, 4, 5].includes(data.version)) {
-      throw new Error('Unsupported backup. Choose a Decision Desk version 1, 2, 3, 4 or 5 backup.');
+    if (!fields(data, ['format', 'version', 'workspace']) || data.format !== 'decision-desk' || ![1, 2, 3, 4, 5, 6].includes(data.version)) {
+      throw new Error('Unsupported backup. Choose a Decision Desk version 1, 2, 3, 4, 5 or 6 backup.');
     }
     const project = validate(data.workspace, name);
     const today = follow.currentDate();
@@ -372,6 +383,8 @@ const Workspace = (() => {
       if (Object.hasOwn(inputs, key)) task[key] = inputs[key];
       else if (before && Object.hasOwn(before, key)) task[key] = before[key];
     }
+    const repeat = Object.hasOwn(inputs, 'repeat') ? inputs.repeat : before?.repeat;
+    if (repeat) task.repeat = { ...repeat, ...(before && before.due !== due ? { anchor: Number(due.slice(8)) } : {}) };
     if (!before && inputs.reviewRound !== undefined) task.reviewRound = inputs.reviewRound;
     if (before?.reviewRound !== undefined && before.decision === task.decision) task.reviewRound = before.reviewRound;
     if (status === 'Blocked') {
@@ -379,9 +392,43 @@ const Workspace = (() => {
       task.blocker = inputs.blocker;
     }
     if (status === 'Done') task.completed = before?.completed ?? today;
+    if (before && (task.owner !== before.owner || task.planned !== before.planned || task.completed)) {
+      keepManual(project, task.id);
+    }
     if (before) tasks[index] = task;
     else tasks.unshift(task);
     return task;
+  }
+
+  function setReviewDate(project, item, due) {
+    // Preserve the identity of matching manual tasks before changing the date or logging a result.
+    for (const task of project.tasks || []) {
+      if (follow.matchesReview(task, item)) task.reviewRound = item.plan.results.length;
+    }
+    item.plan.due = due;
+  }
+
+  function generateRepeats(project, today, occurrenceIds) {
+    const pending = repeats.pending(project, today);
+    if (!pending.length) return [];
+    // Only the latest occurrence owns the schedule. A missed week creates one task, not seven.
+    const created = pending.map(({ task, due }) => {
+      const { title, owner, decision, repeat } = task;
+      const id = occurrenceIds?.get(task.id) ?? nextId(project);
+      const next = { id, title, owner, due, status: 'Open', decision, repeat };
+      for (const key of ['initiative', 'priority', 'estimate']) {
+        if (Object.hasOwn(task, key)) next[key] = task[key];
+      }
+      delete task.repeat;
+      return next;
+    });
+    project.tasks = [...created, ...project.tasks];
+    return created;
+  }
+
+  function keepManual(project, id) {
+    const plan = project.lastPlan;
+    if (plan) plan.added = plan.added.filter(key => key !== id);
   }
 
   function putView(project, id, name, filters) {
@@ -426,6 +473,7 @@ const Workspace = (() => {
       }
     } else if (kind === 'task') {
       project.tasks = project.tasks.filter(task => task.id !== Number(id));
+      keepManual(project, Number(id));
     }
   }
 
@@ -433,14 +481,14 @@ const Workspace = (() => {
     const current = project.lastId ?? highestId(project);
     // An explicit reset or restore must be able to recover an exhausted desk.
     const lastId = Math.max(current > maxId - batchLimit ? 0 : current, replacement.lastId ?? highestId(replacement));
-    for (const key of ['tasks', 'views', 'goals', 'initiatives', 'meetings', 'drafts', 'formats', 'preferences']) {
+    for (const key of ['tasks', 'views', 'goals', 'initiatives', 'meetings', 'drafts', 'formats', 'preferences', 'lastPlan']) {
       if (!Object.hasOwn(replacement, key)) delete project[key];
     }
     Object.assign(project, replacement, { lastId });
   }
 
   return { sources, calls, taskStates, audiences, batchLimit, validate, backup, restore, nextId, addNotes, taskList, addTasks, addDecision,
-    assignDecision, putTask, putView, removeView, remove, replace };
+    assignDecision, putTask, setReviewDate, generateRepeats, keepManual, putView, removeView, remove, replace };
 })();
 
 if (typeof module !== 'undefined') module.exports = Workspace;

@@ -72,7 +72,7 @@ const Portfolio = (() => {
       const reconsider = decisions.find(d => {
         if (d.kind === 'direct') return d.plan?.results.at(-1)?.action === 'Reconsider';
         const entry = latest.get(d.id);
-        return activeIdeas.has(d.id) && entry.item === d && entry.result?.action === 'Reconsider';
+        return activeIdeas.has(d.id) && project.decisions[entry.resultIndex] === d && entry.result?.action === 'Reconsider';
       });
       const target = goal && goalStatus(goal, today, stale);
       if (target?.alert) flags.push(goal.name + ': ' + target.alert);

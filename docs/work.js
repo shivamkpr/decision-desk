@@ -54,7 +54,7 @@ function demoWork() {
     questions: 'Should the pilot run for one more weekend?' }, [], [], FollowUp.later(-7) + 'T10:00:00.000Z');
   Workspace.putTask(project, log.id, { ...log, status: 'Blocked', blocker: 'Waiting for a copy from the weekend shift',
     due: FollowUp.later(-1) }, pilot, FollowUp.later(-4));
-  Workspace.putTask(project, completed.id, { ...completed, status: 'Done' }, pilot);
+  Workspace.putTask(project, completed.id, { ...completed, status: 'Done', repeat: Repeats.rule('weeks', 1, completed.due) }, pilot);
   goal.readings.push({ id: Workspace.nextId(project), day: FollowUp.later(-1), value: 6, note: 'Weekday sample only.' });
   return project;
 }
@@ -63,6 +63,24 @@ function shortDate(day) {
   return new Date(day + 'T00:00:00Z').toLocaleDateString('en-GB', {
     day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC'
   });
+}
+
+function repeatLabel(task) {
+  const cadence = Repeats.label(task.repeat);
+  if (task.repeat.paused || Portfolio.byId(board().initiatives, task.initiative)?.archived) return cadence + ' · Paused';
+  if (!task.completed) return cadence;
+  const next = Repeats.nextDate(task);
+  return cadence + (next ? ' · Next ' + shortDate(next) : ' · End of calendar');
+}
+
+function repeatsDialog() {
+  const schedules = (board().tasks || []).filter(t => t.repeat);
+  show('Repeating tasks', `<p class="note">All owners · Each schedule lives on its latest task. Edit it to pause, resume or stop. Reopening an older task doesn’t restart a schedule.</p>
+    ${schedules.map(t => `<div class="agenda-item"><div><b>${esc(t.title)}</b>
+      <p>${esc(t.owner)} · ${t.completed ? 'Done' : 'Due'} ${shortDate(t.completed || t.due)} · ${esc(repeatLabel(t))}</p></div>
+      <button class="link" data-action="task" data-id="${t.id}">Edit schedule</button></div>`).join('') ||
+      '<p class="note">Choose a repeat schedule when you add or edit a task.</p>'}
+    <button class="secondary" data-action="task">+ Add task</button>`);
 }
 
 function taskRow(task, source) {
@@ -78,6 +96,7 @@ function taskRow(task, source) {
         ${task.planned && !task.completed ? `<span>Planned ${task.planned === shownDay ? 'today' : shortDate(task.planned)}</span>` : ''}
         ${task.priority && task.priority !== 2 ? '<span>' + (task.priority === 1 ? 'High' : 'Low') + ' priority</span>' : ''}
         ${task.estimate ? '<span>' + task.estimate + ' min</span>' : ''}
+        ${task.repeat ? '<span>Repeats · ' + esc(repeatLabel(task)) + '</span>' : ''}
         ${view !== 'portfolio' && task.initiative ? initiativeLink(task.initiative) : ''}
         ${source ? `<a class="source-link" href="#${decisionAnchor(source.uid)}">${source.call}: ${esc(source.title)} →</a>` : ''}</p>
       ${task.blocker ? `<p class="block-note"><b>${FollowUp.blockerLabel(task, shownDay, settings().escalate)}</b> · ${esc(task.blocker)}</p>` : ''}
@@ -129,13 +148,20 @@ function renderTaskResults() {
 
 function taskPanel(project) {
   const owners = [...new Set((project.tasks || []).map(t => t.owner))].sort();
+  const schedules = project.tasks?.filter(t => t.repeat).length;
+  const plan = project.lastPlan?.day === shownDay && project.lastPlan;
   if (taskOwner && !owners.includes(taskOwner)) owners.push(taskOwner);
   const saved = activeTaskView();
   return `<section class="paper work" aria-labelledby="tasks-heading">
     <div class="row tools"><h2 id="tasks-heading">Tasks</h2>
       <div class="actions"><button class="link" data-action="paste-tasks">Paste tasks</button>
+      ${schedules ? `<button class="link" data-action="repeats">Repeating · ${schedules}</button>` : ''}
       <button class="link" data-action="plan-day">Plan my day →</button></div>
     </div>
+    ${plan && (plan.added.length || settings().autoPlan) ? `<div class="auto-plan row tools">
+      <span>Auto-plan · ${esc(plan.owner)} · ${plan.added.length ? count(plan.added.length, 'automatic pick') : 'No automatic picks'}</span>
+      <div class="actions"><button class="link" data-action="adjust-plan">Adjust</button>
+      ${plan.added.length ? '<button class="link" data-action="undo-plan">Undo picks</button>' : ''}</div></div>` : ''}
     <div class="task-filters">
       <input id="find-task" aria-label="Find tasks by title, owner or blocker" type="search" maxlength="200" placeholder="Find tasks" value="${esc(taskQuery)}">
       <select id="task-scope" aria-label="Task date range">${[['all','All dates'],['today','Today'],['week', taskView === 'done' ? 'Last 7 days' : 'Next 7 days']].map(([id, label]) => choice(id, label, taskScope)).join('')}</select>
@@ -210,24 +236,39 @@ function addReviewTasks(project, previous, rows, planned) {
   }
 }
 
-function planDayDialog() {
+async function undoPlan() {
+  const previous = board().lastPlan;
+  if (!previous?.added.length || writing) return;
+  if (await save(project => {
+    requireCurrent(previous, project.lastPlan);
+    if (previous.day !== FollowUp.currentDate()) throw new DeskError('It’s a new day. Open today’s plan.');
+    Routine.undo(project, previous.day);
+  })) {
+    flash('Automatic picks cleared for today. Other work dates and all deadlines are unchanged.');
+    if (!modal.open) main.focus({ preventScroll: true });
+  }
+}
+
+function planDayDialog(owner = taskOwner, adjust = false) {
   const today = FollowUp.currentDate();
-  const owner = taskOwner;
   const prefs = settings();
-  const { ready, blocked, reviews, picks } = Planner.dayPlan(board(), today, owner);
+  const { ready, blocked, reviews, picks, reasons } = Guidance.plan(board(), today, owner);
+  const selected = task => adjust ? task.planned === today : picks.has(task.id);
   const review = new Map(reviews.filter(row => row.existing).map(row => [row.existing.id, row]));
   const drafts = reviews.filter(row => !row.existing).slice(0, Workspace.batchLimit);
   const separate = reviews.filter(({ existing }) => existing && (existing.completed || owner && existing.owner !== owner));
   const line = task => `<div class="plan-line">
-    <label class="check"><input type="checkbox" name="plan" value="${task.id}" ${picks.has(task.id) ? 'checked' : ''}>
+    <label class="check"><input type="checkbox" name="plan" value="${task.id}" ${selected(task) ? 'checked' : ''}>
       <span><b>${esc(task.title)}</b><br><span class="caption">${esc(task.owner)} · ${task.status}
         ${task.planned ? ' · Planned ' + shortDate(task.planned) : ''}${task.estimate ? ' · ' + task.estimate + ' min' : ''}
-        ${review.has(task.id) ? ' · Check ' + esc(FollowUp.target(review.get(task.id).item.plan)) : ''}</span></span>
+        ${review.has(task.id) ? ' · Check ' + esc(FollowUp.target(review.get(task.id).item.plan)) : ''}</span>
+        <span class="plan-reason">${esc(reasons.get(task.id))}</span></span>
     </label><span class="plan-date">${task.due < today ? 'Overdue' : 'Due'} ${shortDate(task.due)}</span>
   </div>`;
   show('Plan my day', `<div class="batch-sheet plan-day">
     <p>${shortDate(today)} · ${esc(owner || 'All owners')} · All open work, regardless of the other filters.</p>
-    <p class="note">Keep today’s picks, then suggest up to ${count(prefs.focus, 'task')} total${prefs.minutes ? ' within ' + prefs.minutes + ' min' : ''}, overdue first.
+    <p class="note">${adjust ? 'Only saved work dates are checked. Your limits: ' : 'Keep today’s picks, then suggest overdue work first, up to '}
+      ${count(prefs.focus, 'task')} total${prefs.minutes ? ' within ' + prefs.minutes + ' min' : ''}.
       ${prefs.minutes ? 'Reserve ' + prefs.allowance + ' min per missing estimate.' : ''} Uncheck to clear today’s work date. Deadlines never move.</p>
     <div class="sheet-list" tabindex="0" aria-label="Plan and handoffs">
       ${blocked.length ? `<h3>Unblock · ${blocked.length}</h3>
@@ -275,11 +316,14 @@ function planDayDialog() {
     saveBatch((project, previous) => {
       if (FollowUp.currentDate() !== today) throw new DeskError('It’s a new day. Reopen the plan to use today’s date.');
       requireCurrent(prefs, FollowUp.preferences(project));
-      requireCurrent(ready, Planner.dayPlan(project, today, owner).ready);
+      const currentPlan = Guidance.plan(project, today, owner);
+      requireCurrent(ready, currentPlan.ready);
+      requireCurrent([...reasons], [...currentPlan.reasons]);
       const latest = new Map((project.tasks || []).map(t => [t.id, t]));
       for (const task of changes) {
         const current = latest.get(task.id);
         current.planned = task.planned === today ? null : today;
+        Workspace.keepManual(project, current.id);
       }
       addReviewTasks(project, previous, added, today);
       return [changes.length && 'Updated ' + count(changes.length, 'work date') + '.',
@@ -387,6 +431,68 @@ function pasteTasksDialog() {
   update();
 }
 
+function repeatFields(task) {
+  if (task?.reviewRound !== undefined) return '<p class="hint">Review tasks follow the decision’s review dates and don’t repeat separately.</p>';
+  const repeat = task?.repeat;
+  const selected = repeat ? Repeats.patterns.findIndex(([unit, every]) => unit === repeat.unit && every === repeat.every) : null;
+  return `<div class="repeat-fields">
+    <label>Repeat<select name="taskRepeat">
+      ${choice('none', repeat ? 'Stop repeating' : 'Does not repeat')}
+      ${Repeats.patterns.map(([, , label], index) => choice(index, label, selected)).join('')}
+      ${choice(-1, 'Custom interval…', selected)}</select></label>
+    <div class="fields" id="custom-repeat" hidden>
+      <label>Every<input name="repeatEvery" type="number" min="1" max="365" step="1" value="${repeat?.every || 1}" required disabled></label>
+      <label>Unit<select name="repeatUnit" disabled>${['days', 'weeks', 'months'].map(unit => choice(unit, unit, repeat?.unit)).join('')}</select></label>
+    </div>
+    <label class="check" hidden><input name="repeatPaused" type="checkbox" ${repeat?.paused ? 'checked' : ''}>Pause this schedule</label>
+    <p class="hint" id="repeat-preview" role="status"></p>
+  </div>`;
+}
+
+function repeatRule(data, task) {
+  const selection = data.get('taskRepeat');
+  if (!selection || selection === 'none') return null;
+  const [unit, every] = Repeats.patterns[Number(selection)] || [data.get('repeatUnit'), Number(data.get('repeatEvery'))];
+  return { ...Repeats.rule(unit, every, data.get('taskDue'), task), paused: data.has('repeatPaused') };
+}
+
+function setupRepeat(task) {
+  const select = modal.querySelector('[name=taskRepeat]');
+  if (!select) return;
+  const form = select.form;
+  const preview = $('#repeat-preview');
+  const custom = $('#custom-repeat');
+  const update = () => {
+    const active = select.value !== 'none';
+    custom.hidden = select.value !== '-1';
+    for (const field of custom.querySelectorAll('input, select')) field.disabled = custom.hidden;
+    const pause = form.elements.repeatPaused;
+    pause.parentElement.hidden = pause.disabled = !active;
+    preview.textContent = '';
+    if (!active) {
+      if (task?.repeat) preview.textContent = 'Saving stops future repeats. This task and its history stay.';
+      return;
+    }
+    const data = new FormData(form);
+    const due = data.get('taskDue');
+    if (!due || !form.elements.taskDue.validity.valid || !form.elements.repeatEvery.validity.valid) return;
+    const repeat = repeatRule(data, task);
+    if (!Repeats.valid(repeat, due)) return;
+    const today = FollowUp.currentDate();
+    const completed = data.get('taskStatus') === 'Done' ? task?.completed || today : today;
+    const next = Repeats.nextDate({ due, repeat, completed });
+    const archived = Portfolio.byId(board().initiatives, Number(form.elements.initiative?.value))?.archived;
+    const first = next && next < today ? Repeats.slots({ due, repeat }, today).last : next;
+    preview.textContent = (archived ? 'Paused while this initiative is archived.' : repeat.paused ?
+      'Paused. Resume to catch up on the latest missed date.' : first ?
+      'Next if completed: ' + shortDate(first) + '. Only one open at a time. Missed dates roll into the latest one.' :
+      'No next date in the supported calendar.') + (task?.repeat && task.due !== due ? ' This deadline resets the schedule.' : '');
+  };
+  form.addEventListener('input', update);
+  form.addEventListener('change', update);
+  update();
+}
+
 function taskFields(task) {
   return `<label>Task<input name="taskTitle" maxlength="140" required placeholder="What happens next?" value="${esc(task?.title || '')}"></label>
     <div class="fields">
@@ -395,6 +501,7 @@ function taskFields(task) {
     </div>
     <div class="actions date-choices">${[[0, 'Today'], [1, 'Tomorrow'], [7, 'In a week']].map(([days, label]) =>
       `<button type="button" class="link" data-action="task-date" data-id="${days}">${label}</button>`).join('')}</div>
+    ${repeatFields(task)}
     <details class="task-planning" ${task?.planned || task?.estimate || (task?.priority && task.priority !== 2) ? 'open' : ''}>
       <summary>Plan work separately from the deadline</summary>
       <label>Work date (optional)<input type="date" name="taskPlanned" min="0001-01-01" max="9999-12-31" value="${task?.planned || ''}"></label>
@@ -448,16 +555,19 @@ function taskDialog(id, index, initiative) {
   };
   status.onchange = update;
   update();
+  setupRepeat(task);
 }
 
 function saveTask(project, previous, id, data, newDecision) {
   const index = Number(data.get('taskLink'));
   const decision = newDecision || (index >= 0 ? currentDecision(previous, project, index) : null);
-  if (id) requireCurrent(previous.tasks.find(t => t.id === id), project.tasks?.find(t => t.id === id));
+  const task = id && previous.tasks.find(t => t.id === id);
+  if (id) requireCurrent(task, project.tasks?.find(t => t.id === id));
   return Workspace.putTask(project, id, {
     title: data.get('taskTitle'), owner: data.get('taskOwner'), due: data.get('taskDue'),
     planned: data.get('taskPlanned') || null, priority: Number(data.get('taskPriority')), estimate: Number(data.get('taskEstimate')),
     status: data.get('taskStatus') || 'Open', blocker: data.get('blocker'),
+    repeat: repeatRule(data, task),
     initiative: decision?.initiative || checkedInitiative(project, previous, data.get('initiative'))
   }, decision);
 }
@@ -489,7 +599,7 @@ function weeklyReview() {
         ${section('Decisions', week.decisions, d => `<b>${d.call}: ${esc(d.title)}</b><p>${esc(d.reason)}</p>`)}
       </div>
       <aside>
-        ${portfolioPulse(true)}
+        ${portfolioPulse()}
         ${section('Measured outcomes', week.outcomes, ({ item, result }) => `<b>${esc(item.title)}</b>
           <p>${esc(FollowUp.measured(result.actual, item.plan.unit))} vs ${esc(FollowUp.target(item.plan))} · ${result.action}</p><p>${esc(result.lesson)}</p>`)}
         <section class="paper agenda"><h2>Still open</h2>
@@ -549,29 +659,16 @@ function notificationAccess() {
     ? Notification.permission : 'unsupported';
 }
 
-async function checkReminders() {
-  const desk = app.active;
-  const setting = app.reminders?.[desk];
-  const now = new Date();
-  if (!Reminders.ready(setting, now) || notificationAccess() !== 'granted') return;
-  let day;
-  try {
-    const claim = await store.claimReminder(desk, now);
-    day = claim.day;
-    if (app.reminders?.[desk] === setting) app.reminders[desk] = claim.setting;
-  } catch {
-    if (desk === app.active) flash('Could not check reminders. Open Today to see what is due.');
-    return;
-  }
-  if (!day || desk !== app.active) return;
-  const title = desk === 'sample' ? 'Decision Desk · Kiln Club demo' : 'Decision Desk · My desk';
-  const body = Reminders.summary(day);
-  const fallback = () => {
-    if (desk === app.active) flash(title + ': ' + body + '. Browser alert unavailable.');
-  };
-  try {
-    const notice = new Notification(title, { body, tag: 'decision-desk-' + desk + '-' + day.date });
-    notice.onerror = fallback;
+function showTabAlert(desk, title, body, date) {
+  return new Promise((resolve, reject) => {
+    const notice = new Notification(title, { body, tag: 'decision-desk-' + desk + '-' + date });
+    // Some browsers never signal display. Don't strand the workspace lock.
+    const timer = setTimeout(() => {
+      notice.close();
+      reject(new Error('Notification timed out'));
+    }, 8000);
+    notice.onshow = () => { clearTimeout(timer); resolve(); };
+    notice.onerror = () => { clearTimeout(timer); reject(new Error('Notification unavailable')); };
     notice.onclick = () => {
       notice.close();
       window.focus();
@@ -579,8 +676,29 @@ async function checkReminders() {
       resetTaskFilters();
       go('today');
     };
+  });
+}
+
+async function checkReminders() {
+  const desk = app.active;
+  const setting = app.reminders?.[desk];
+  const now = new Date();
+  if (memoryOnly || !Reminders.ready(setting, now) || notificationAccess() !== 'granted') return;
+  const title = desk === 'sample' ? 'Decision Desk · Kiln Club demo' : 'Decision Desk · My desk';
+  let body;
+  try {
+    const claim = await store.claimReminder(desk, now, async (day, latest) => {
+      if (desk !== app.active || notificationAccess() !== 'granted') throw new Error('Alert cancelled');
+      body = Reminders.summary(day);
+      const registration = latest.background && await navigator.serviceWorker?.getRegistration('./');
+      if (registration?.active) return DeskAlerts.show(registration, desk, day.date, body);
+      return showTabAlert(desk, title, body, day.date);
+    });
+    if (app.reminders?.[desk] === setting) app.reminders[desk] = claim.setting;
+    if (store.alertError) storageStatus.textContent = 'Background checks could not refresh. Check Reminders.';
   } catch {
-    fallback();
+    if (desk === app.active && !document.hidden) flash(body ? title + ': ' + body + '. Browser alert unavailable.' :
+      'Could not check reminders. Open Today to see what is due.');
   }
 }
 
@@ -588,49 +706,73 @@ function reminderDialog() {
   const desk = app.active;
   const project = board();
   const saved = app.reminders?.[desk]?.time;
+  const background = Boolean(app.reminders?.[desk]?.background);
+  const available = !memoryOnly && DeskAlerts.supported();
   const access = notificationAccess();
-  const blocked = access === 'denied' || access === 'unsupported';
+  const blocked = memoryOnly || access === 'denied' || access === 'unsupported';
   const enabled = Reminders.validTime(saved) && access === 'granted';
-  const status = access === 'denied' ? 'Notifications blocked. Allow them in site settings or use the calendar.' :
+  const status = memoryOnly ? 'This temporary tab cannot send or enable alerts. You can still turn off saved alerts or use the calendar.' :
+    access === 'denied' ? 'Notifications blocked. Allow them in site settings or use the calendar.' :
     access === 'unsupported' ? 'Browser alerts unavailable. Use the calendar instead.' :
     enabled ? 'On at ' + saved + ' in this browser.' : 'Off. Only this browser will be notified.';
   show('Reminders', `<p class="note">${esc(project.name)}${desk === 'sample' ? ' (demo)' : ''} · All owners. Tasks, outcome reviews, goals, meeting check-ins and blockers older than ${count(settings().escalate, 'day')}.</p>
     <label>Remind me at (local time)<input id="reminder-time" type="time" required value="${Reminders.validTime(saved) ? saved : '09:00'}"></label>
     <section class="manage">
-      <h3>While this desk is open</h3>
+      <h3>Browser alerts</h3>
       <p>${status}</p>
-      <p class="note">One alert per day if work needs attention. Counts only. If the tab is asleep, it catches up when you return that day.</p>
+      <p class="note">One alert per day if work needs attention. Counts only. Keep the desk open to check at the selected time.</p>
+      <label class="check"><input id="background-checks" type="checkbox" ${background ? 'checked' : ''}
+        ${available || background && !memoryOnly ? '' : 'disabled'}>Also check in the background</label>
+      <p class="note">${available ?
+        'For installed apps with periodic sync. The browser decides when to wake up, so alerts can be late or skipped. Only dates and counts are cached.' :
+        'Unavailable here. Use an installed browser app with periodic sync on HTTPS or choose a calendar alarm below.'}</p>
+      ${store.alertError ? '<p class="danger">Background data did not refresh. Save the settings again or turn alerts off.</p>' : ''}
       <div class="actions">
-        <button class="primary" id="enable-alert" ${blocked ? 'disabled' : ''}>${enabled ? 'Save time' : 'Turn on browser alerts'}</button>
+        <button class="primary" id="enable-alert" ${blocked ? 'disabled' : ''}>${enabled ? 'Save alerts' : 'Turn on browser alerts'}</button>
         ${saved ? '<button class="secondary" id="disable-alert">Turn off</button>' : ''}
       </div>
     </section>
     <section class="manage">
-      <h3>When the desk is closed</h3>
+      <h3>Fixed-time calendar alarm</h3>
+      <label>Calendar schedule<select id="calendar-mode">
+        <option value="">Snapshot of upcoming work</option>
+        <option value="weekdays">Check in every weekday</option>
+        <option value="daily">Check in every day</option>
+      </select></label>
       <p id="calendar-preview" role="status"></p>
       <label class="check"><input id="calendar-titles" type="checkbox">Include task, decision, meeting and goal titles</label>
-      <p class="note">Import this snapshot into your calendar and check its alerts. Later changes won’t sync.</p>
+      <p class="note">Import into your calendar for alerts with the desk closed. Changes won’t sync. Remove an older alarm there before replacing it.</p>
       <button class="secondary" id="download-calendar">Download calendar (.ics) ↓</button>
     </section>`);
   const time = $('#reminder-time');
   const enable = $('#enable-alert');
   const disable = $('#disable-alert');
+  const check = $('#background-checks');
+  const mode = $('#calendar-mode');
+  const titles = $('#calendar-titles');
   const exportButton = $('#download-calendar');
   const preview = $('#calendar-preview');
   let days;
   function update() {
     const valid = Reminders.validTime(time.value);
-    days = valid ? Reminders.calendarDays(project, time.value, new Date()) : [];
-    enable.disabled = blocked || !valid || (enabled && saved === time.value);
+    const now = new Date();
+    days = !valid ? [] : mode.value ? [{ date: Reminders.firstSlot(time.value, now, mode.value === 'weekdays') }] :
+      Reminders.calendarDays(project, time.value, now);
+    titles.parentElement.hidden = Boolean(mode.value);
+    enable.disabled = blocked || !valid || (check.checked && !available) ||
+      (enabled && saved === time.value && !background && !check.checked && !store.alertError);
     exportButton.disabled = !days.length;
     preview.textContent = !valid ? 'Choose a time in hours and minutes.' : !days.length ?
-      'No upcoming work, goals or meetings yet.' :
+      'No upcoming work, goals or meetings yet.' : mode.value ?
+      'First: ' + shortDate(days[0].date) + ' at ' + time.value + '. A private check-in even on empty days. No work details.' :
       count(days.length, 'reminder') + ' · First: ' + shortDate(days[0].date) + ' at ' + time.value + ' · ' + Reminders.summary(days[0]);
   }
   time.oninput = update;
+  check.onchange = mode.onchange = update;
   update();
 
   async function configure(value) {
+    const requested = Boolean(value && check.checked);
     if (value && notificationAccess() !== 'granted') {
       enable.disabled = true;
       let permission;
@@ -645,31 +787,33 @@ function reminderDialog() {
     if (!await save((_, previous, state) => {
       state.reminders ??= {};
       const latest = state.reminders[desk];
-      requireCurrent(saved, latest?.time);
-      state.reminders[desk] = { time: value, last: latest?.last };
-    }, 'reminders')) {
+      requireCurrent([saved, background], [latest?.time, Boolean(latest?.background)]);
+      state.reminders[desk] = { time: value, last: latest?.last, background: requested };
+    }, !value ? 'disable-alert' : requested ? 'background' : 'reminders')) {
       update();
       return;
     }
     modal.close();
-    flash(value ? 'Browser reminders on at ' + value + ' for ' + project.name + '.' : 'Browser reminders off for ' + project.name + '.');
+    flash(store.alertError ? 'Settings saved. Background checks did not refresh. Reopen Reminders.' :
+      value ? 'Browser reminders on at ' + value + ' for ' + project.name + (requested ? ' · Background timing varies.' : '.') :
+        'Browser reminders off for ' + project.name + '.');
   }
   enable.onclick = () => configure(time.value);
   if (disable) disable.onclick = () => configure(null);
   exportButton.onclick = () => {
     try {
       const now = new Date();
-      const current = Reminders.calendarDays(project, time.value, now);
-      if (current[0]?.date !== days[0]?.date) {
+      const current = mode.value ? Reminders.firstSlot(time.value, now, mode.value === 'weekdays') :
+        Reminders.calendarDays(project, time.value, now)[0]?.date;
+      if (current !== days[0]?.date) {
         update();
         reportError('That time has passed. Check the new first reminder, then download again.');
         return;
       }
-      const latest = store.read()[desk];
-      requireCurrent(days, Reminders.calendarDays(latest, time.value, now));
-      const body = Reminders.calendar(latest.name, days, time.value, $('#calendar-titles').checked, now);
+      if (!mode.value) requireCurrent(days, Reminders.calendarDays(store.read()[desk], time.value, now));
+      const body = Reminders.calendar(project.name, days, time.value, titles.checked, now, mode.value);
       modal.querySelector('[role=alert]')?.remove();
-      download('decision-desk-' + desk + '.ics', body, 'text/calendar;charset=utf-8');
+      download('decision-desk-' + desk + (mode.value ? '-check-in' : '') + '.ics', body, 'text/calendar;charset=utf-8');
     } catch {
       reportError('Could not export the current schedule. Close and reopen Reminders to refresh it.');
     }

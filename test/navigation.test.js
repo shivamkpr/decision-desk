@@ -47,7 +47,7 @@ test('browser scripts parse together in the declared order without unresolved pu
   for (const name of sources.filter(name => name !== 'app.js')) {
     vm.runInContext(fs.readFileSync(path.join(root, name), 'utf8'), context, { filename: name });
   }
-  assert.equal(vm.runInContext('Workspace.backup(sampleStudio()).includes(\'"version":5\')', context), true);
+  assert.equal(vm.runInContext('Workspace.backup(sampleStudio()).includes(\'"version":6\')', context), true);
   assert.equal(vm.runInContext('typeof weeklyReview + " " + typeof searchDialog', context), 'function function');
   for (const match of html.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)) {
     assert.equal(fs.existsSync(path.join(root, match[1])), true);

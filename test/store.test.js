@@ -13,7 +13,8 @@ function tabs(locks = globalThis.navigator?.locks) {
   const entries = new Map();
   const storage = {
     getItem: key => entries.get(key) ?? null,
-    setItem: (key, value) => entries.set(key, value)
+    setItem: (key, value) => entries.set(key, value),
+    removeItem: key => entries.delete(key)
   };
   const open = () => deskStore(initial, storage, locks);
   return { first: open(), second: open(), open, storage, initial };
@@ -163,17 +164,39 @@ test('only one tab claims a daily reminder, using the latest work on the opted-i
     state.reminders = { sample: { time: '09:00' } };
   });
   const original = storage.getItem(first.key);
-  assert.ok(!(await first.claimReminder('sample', new Date(at - 60000))).day);
-  assert.ok(!(await first.claimReminder('own', at)).day);
+  const shown = [];
+  const show = day => shown.push(day.date);
+  assert.ok(!(await first.claimReminder('sample', new Date(at - 60000), show)).day);
+  assert.ok(!(await first.claimReminder('own', at, show)).day);
   assert.equal(storage.getItem(first.key), original);
-  const claims = await Promise.all([first.claimReminder('sample', at), second.claimReminder('sample', at)]);
+  const claims = await Promise.all([first.claimReminder('sample', at, show), second.claimReminder('sample', at, show)]);
   assert.equal(claims.filter(claim => claim.day).length, 1);
-  assert.ok(!(await open().claimReminder('sample', at)).day);
+  assert.ok(!(await open().claimReminder('sample', at, show)).day);
   const tomorrow = new Date(2026, 2, 10, 12, 0);
   await second.write(({ sample }) => Workspace.putTask(sample, sample.tasks[0].id, { ...task, status: 'Done' }));
-  assert.ok(!(await first.claimReminder('sample', tomorrow)).day);
+  assert.ok(!(await first.claimReminder('sample', tomorrow, show)).day);
   await second.write(({ sample }) => Workspace.putTask(sample, sample.tasks[0].id, task));
-  assert.deepEqual((await first.claimReminder('sample', tomorrow)).day.tasks, [task.title]);
+  assert.deepEqual((await first.claimReminder('sample', tomorrow, show)).day.tasks, [task.title]);
   await second.write(state => { state.reminders.sample.time = null; });
-  assert.ok(!(await first.claimReminder('sample', new Date(2026, 2, 11, 9))).day);
+  assert.ok(!(await first.claimReminder('sample', new Date(2026, 2, 11, 9), show)).day);
+  assert.deepEqual(shown, ['2026-03-09', '2026-03-10']);
+});
+
+test('without locks a pending alert neither duplicates nor overwrites work, and rejection releases it', async () => {
+  const { first, second } = tabs(null);
+  const at = new Date(2026, 2, 9, 9);
+  await first.write(state => {
+    Workspace.putTask(state.own, null, { title: 'Due today', owner: 'Me', due: '2026-03-09', status: 'Open' });
+    state.reminders = { own: { time: '09:00' } };
+  });
+  const failed = Promise.withResolvers();
+  const attempt = first.claimReminder('own', at, () => failed.promise);
+  assert.equal((await second.claimReminder('own', at, assert.fail)).day, undefined);
+  failed.reject(new Error('Blocked'));
+  await assert.rejects(attempt, /Blocked/);
+  const retry = await second.claimReminder('own', at, async () => {
+    await first.write(state => { state.own.tasks[0].owner = 'Alex'; });
+  });
+  assert.equal(retry.setting.last, '2026-03-09');
+  assert.equal(first.read().own.tasks[0].owner, 'Alex');
 });

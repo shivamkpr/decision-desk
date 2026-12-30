@@ -95,7 +95,7 @@ function initiativeDialog(id) {
       ${choice('new', '+ Create a goal')}</select></label>
     <fieldset id="new-goal" hidden disabled><legend>New goal</legend>${goalFields()}</fieldset>
     ${item ? `<label class="check"><input type="checkbox" name="archived" ${item.archived ? 'checked' : ''}>Archive initiative</label>
-      <p class="hint">Hides it from active work and pauses meeting reminders. Tasks, decisions and shared goals stay live.</p>` : ''}
+      <p class="hint">Pauses meetings, repeat schedules and automatic picks. Existing tasks, reviews and shared goals stay live. Repeats catch up when restored.</p>` : ''}
     <button class="primary">${item ? 'Save initiative' : 'Create initiative'}</button>`, data => {
     saveBatch((project, previous) => {
       const current = Portfolio.byId(project.initiatives, id);
@@ -222,19 +222,30 @@ function portfolioPage() {
     </div>`;
 }
 
-function portfolioPulse(weekly = false) {
+function portfolioPulse(advice) {
   const project = board();
-  const active = Portfolio.overview(project, shownDay).filter(r => !r.initiative.archived);
   const next = Portfolio.upcoming(project)[0];
-  const needs = active.filter(r => r.flags.length);
-  const goals = (project.goals || []).filter(g => !g.archived && g.due <= shownDay &&
-    !Portfolio.goalStatus(g, shownDay, settings().stale).met);
-  if (!active.length && !goals.length && !weekly) {
+  if (advice) {
+    const active = project.initiatives?.some(i => !i.archived);
+    const rows = advice.filter(a => a.kind !== 'review').map(a => a.summary ? { ...a, reason: a.summary } : a);
+    if (next && !rows.some(a => a.action === 'prep-thread')) {
+      rows.push({ title: next.title, reason: 'Next meeting · ' + shortDate(next.next),
+        action: 'prep-thread', id: next.id, label: 'Prepare' });
+    }
+    const visible = rows.slice(0, 2);
     return `<section class="paper agenda desk-pulse">
-      <h2>Start an initiative</h2><p>Connect a goal to meeting notes, decisions and the work they create.</p>
-      <div class="actions"><button class="link" data-action="initiative">+ New initiative</button>
+      <div class="row tools"><h2>What needs me?</h2><button class="link" data-action="ask">Ask the desk →</button></div>
+      ${visible.map(suggestionRow).join('') || `<p class="note">${active ? 'No other pressing follow-ups.' :
+        'Connect a goal to meeting notes, decisions and work in an initiative.'}</p>`}
+      ${rows.length > visible.length ? `<details><summary>${rows.length - visible.length} more to check</summary>
+        ${rows.slice(visible.length).map(suggestionRow).join('')}</details>` : ''}
+      <div class="actions">${active ? '<button class="link" data-action="capture">Capture meeting</button>' :
+        '<button class="link" data-action="initiative">+ New initiative</button>'}
         <button class="link" data-action="direct">Record a decision</button></div></section>`;
   }
+  const active = Portfolio.overview(project, shownDay).filter(r => !r.initiative.archived);
+  const goals = (project.goals || []).filter(g => !g.archived && g.due <= shownDay &&
+    !Portfolio.goalStatus(g, shownDay, settings().stale).met);
   if (!active.length && !goals.length) return '';
   const meeting = next && `<div class="agenda-item">
     <div><b>${esc(next.title)}</b><p>${next.next < shownDay ? 'Overdue · ' : next.next === shownDay ? 'Today · ' : ''}${shortDate(next.next)} · ${esc(Portfolio.byId(project.initiatives, next.initiative).name)}</p></div>
@@ -244,10 +255,9 @@ function portfolioPulse(weekly = false) {
     ${meeting || ''}
     ${goals.length ? `<div class="agenda-item"><div><b>${count(goals.length, 'goal')} due</b><p>${esc(goals[0].name)}</p></div>
       <button class="link" data-action="reading" data-id="${goals[0].id}">Log reading</button></div>` : ''}
-    ${(weekly ? active : needs.slice(0, 2)).map(row => `<div class="agenda-item"><div><b>${esc(row.initiative.name)}</b>
-      <p>${esc(row.flags[0] || 'No open flags')}${weekly && row.goal ? ' · ' + esc(row.target.label) : ''}</p></div>
+    ${active.map(row => `<div class="agenda-item"><div><b>${esc(row.initiative.name)}</b>
+      <p>${esc(row.flags[0] || 'No open flags')}${row.goal ? ' · ' + esc(row.target.label) : ''}</p></div>
       <a href="#${initiativeAnchor(row.initiative.id)}">Open →</a></div>`).join('')}
-    ${!weekly && !needs.length && !goals.length ? '<p class="note">No open flags.</p>' : ''}
     <div class="actions"><button class="link" data-action="capture">Capture meeting</button>
       <button class="link" data-action="direct">Record decision</button></div>
   </section>`;
@@ -310,7 +320,8 @@ function preferencesDialog() {
     <fieldset><legend>Day planning</legend>
       <div class="fields">${field('minutes', 'Daily minutes (0 = no limit)', 0, 1440)}${field('focus', 'Focus tasks', 1, 20)}</div>
       ${field('allowance', 'Minutes to reserve per unestimated task', 1, 1440)}
-      <p class="hint">Suggestions respect both limits. You can still choose extra work.</p>
+      <label class="check"><input name="autoPlan" type="checkbox" ${p.autoPlan ? 'checked' : ''}>Plan my day automatically</label>
+      <p class="hint">Once a day, starting when you save or next open this desk. Only the default owner’s unblocked work with no work date. Keeps your dates and respects both limits. Adjust or undo on Today.</p>
     </fieldset>
     <fieldset><legend>Follow-through · calendar days</legend>
       ${field('escalate', 'Raise blockers older than', 0, 90)}
@@ -319,8 +330,10 @@ function preferencesDialog() {
     </fieldset>
     <button class="primary">Save preferences</button>`, data => saveBatch((project, previous) => {
     requireCurrent(previous.preferences, project.preferences);
-    project.preferences = { owner: data.get('owner'), audience: data.get('audience') };
+    project.preferences = { owner: data.get('owner'), audience: data.get('audience'), autoPlan: data.has('autoPlan') };
     for (const key of ['focus', 'minutes', 'allowance', 'escalate', 'stale', 'reviewDays']) project.preferences[key] = Number(data.get(key));
+    const changes = Routine.run(project, FollowUp.currentDate());
+    if (changes?.added.length) return 'Desk preferences saved. Planned ' + count(changes.added.length, 'task') + ' for today.';
     return 'Desk preferences saved.';
   }, () => location.hash.slice(1) || 'today'));
 }
@@ -362,6 +375,7 @@ function directDialog(id) {
       $(group).disabled = $(group).hidden = !$(toggle).checked;
     };
   }
+  setupRepeat();
 }
 
 function linkDecisionDialog(index) {

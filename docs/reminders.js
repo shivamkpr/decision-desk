@@ -3,18 +3,26 @@
 const Reminders = (() => {
   const follow = typeof module !== 'undefined' ? require('./followup.js') : FollowUp;
   const portfolio = typeof module !== 'undefined' ? require('./portfolio.js') : Portfolio;
+  const repeats = typeof module !== 'undefined' ? require('./repeats.js') : Repeats;
   const validTime = time => typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
   const localTime = date => date.toTimeString().slice(0, 5);
 
-  function schedule(project, start, today = start) {
+  function schedule(project, start, today = start, firstAlertOnly = false) {
     const days = new Map();
+    const archived = new Set(project.initiatives?.filter(i => i.archived).map(i => i.id));
     function add(due, kind, title) {
       const date = due < start ? start : due;
       if (!days.has(date)) days.set(date, { date, tasks: [], reviews: [], standups: [] });
       (days.get(date)[kind] ??= []).push(title);
     }
     for (const task of project.tasks || []) {
-      if (task.status === 'Done') continue;
+      if (task.status === 'Done') {
+        if (task.repeat && !task.repeat.paused && !archived.has(task.initiative)) {
+          const next = repeats.nextDate(task);
+          if (next) add(next, 'tasks', task.title);
+        }
+        continue;
+      }
       if (task.blockedSince) {
         const flag = new Date(task.blockedSince + 'T00:00:00Z');
         flag.setUTCDate(flag.getUTCDate() + follow.preferences(project).escalate + 1);
@@ -22,7 +30,7 @@ const Reminders = (() => {
         if (flag <= Date.parse(due)) {
           const standup = flag.toISOString().slice(0, 10);
           add(standup, 'standups', task.title);
-          if (standup === due || due === start) continue;
+          if (standup === due || due === start || firstAlertOnly) continue;
         }
       }
       add(task.due, 'tasks', task.title);
@@ -56,11 +64,24 @@ const Reminders = (() => {
     return first?.date === today ? first : null;
   }
 
-  function calendarDays(project, time, now) {
+  // A blocker stays outstanding after its first flag. Never count it again at the deadline.
+  function counts(project, today = follow.currentDate()) {
+    return schedule(project, today, today, true).map(day => ({
+      date: day.date, count: day.tasks.length + day.standups.length + day.reviews.length +
+        (day.meetings?.length || 0) + (day.goals?.length || 0)
+    }));
+  }
+
+  function firstSlot(time, now, weekdays = false) {
     if (!validTime(time)) throw new Error('Choose a local time.');
     const first = new Date(now);
     if (localTime(now) >= time) first.setDate(first.getDate() + 1);
-    return schedule(project, follow.currentDate(first), follow.currentDate(now));
+    while (weekdays && [0, 6].includes(first.getDay())) first.setDate(first.getDate() + 1);
+    return follow.currentDate(first);
+  }
+
+  function calendarDays(project, time, now) {
+    return schedule(project, firstSlot(time, now), follow.currentDate(now));
   }
 
   // iCalendar TEXT escaping precedes folding at 75 UTF-8 octets, including the continuation space.
@@ -83,32 +104,37 @@ const Reminders = (() => {
     return result;
   }
 
-  function calendar(name, days, time, includeTitles = false, now = new Date()) {
+  function calendar(name, days, time, includeTitles = false, now = new Date(), routine = '') {
     if (!validTime(time)) throw new Error('Choose a local time.');
+    if (routine) {
+      if (!['daily', 'weekdays'].includes(routine)) throw new Error('Choose a check-in pattern.');
+      days = [{ date: firstSlot(time, now, routine === 'weekdays') }];
+    }
     if (!days.length) throw new Error('No tasks or reviews scheduled.');
     const demo = name === 'Kiln Club';
     const stamp = now.toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
     const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Decision Desk//Reminders//EN'];
     for (const day of days) {
       const date = day.date.replace(/-/g, '');
-      const title = (demo ? 'Kiln Club (demo)' : 'Decision Desk') + ': ' + summary(day);
+      const title = (demo ? 'Kiln Club (demo)' : 'Decision Desk') + ': ' + (routine ? 'Review today’s plan' : summary(day));
       const details = ['Open Today in Decision Desk to check the latest work.'];
-      if (includeTitles) {
+      if (includeTitles && !routine) {
         for (const task of day.tasks) details.push('Task: ' + task);
         for (const review of day.reviews) details.push('Review: ' + review);
         for (const task of day.standups) details.push('Raise at standup: ' + task);
         for (const meeting of day.meetings || []) details.push('Prepare: ' + meeting);
         for (const goal of day.goals || []) details.push('Check goal: ' + goal);
       }
-      lines.push('BEGIN:VEVENT', 'UID:decision-desk-' + (demo ? 'sample-' : 'own-') + date + '@shivamkpr.github.io',
+      lines.push('BEGIN:VEVENT', 'UID:decision-desk-' + (demo ? 'sample-' : 'own-') + (routine ? 'check-in' : date) + '@shivamkpr.github.io',
         'DTSTAMP:' + stamp, 'DTSTART:' + date + 'T' + time.replace(':', '') + '00', 'DURATION:PT5M',
+        ...(routine ? ['RRULE:FREQ=' + (routine === 'daily' ? 'DAILY' : 'WEEKLY;BYDAY=MO,TU,WE,TH,FR')] : []),
         'TRANSP:TRANSPARENT', 'CLASS:PRIVATE', 'SUMMARY:' + text(title), 'DESCRIPTION:' + text(details.join('\n')),
         'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:PT0S', 'DESCRIPTION:' + text(title), 'END:VALARM', 'END:VEVENT');
     }
     return lines.concat('END:VCALENDAR', '').map(fold).join('\r\n');
   }
 
-  return { validTime, summary, ready, due, calendarDays, calendar };
+  return { validTime, summary, ready, due, counts, firstSlot, calendarDays, calendar };
 })();
 
 if (typeof module !== 'undefined') module.exports = Reminders;

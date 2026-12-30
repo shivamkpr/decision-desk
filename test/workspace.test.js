@@ -89,7 +89,7 @@ test('deleting the newest entries and restoring an older backup do not recycle t
   assert.ok(desk.notes[0].id > last);
 });
 
-test('backups preserve saved views and legacy backups through version 4 remain valid', () => {
+test('backups preserve saved views and legacy backups through version 5 remain valid', () => {
   const desk = sampleStudio();
   const filters = { scope: 'today', owner: 'Sam', query: '  log  ', priority: '1', sort: 'due' };
   const view = Workspace.putView(desk, null, '  Morning plan  ', filters);
@@ -97,7 +97,7 @@ test('backups preserve saved views and legacy backups through version 4 remain v
   assert.deepEqual(view.filters, Planner.normalizeFilters(filters));
   assert.equal(filters.query, '  log  ');
   const backup = Workspace.backup(desk);
-  assert.equal(JSON.parse(backup).version, 5);
+  assert.equal(JSON.parse(backup).version, 6);
   const copy = Workspace.restore(backup, desk.name);
   assert.deepEqual(copy, desk);
   const updated = Workspace.putView(copy, view.id, 'Review later', { status: 'done', scope: 'week' });
@@ -107,12 +107,12 @@ test('backups preserve saved views and legacy backups through version 4 remain v
   assert.equal(copy.lastId, desk.lastId);
   const legacy = sampleStudio();
   Workspace.putTask(legacy, null, { title: 'Legacy task', owner: 'Sam', due: '2026-03-09', status: 'Open' });
-  for (const version of [1, 2, 3, 4]) {
+  for (const version of [1, 2, 3, 4, 5]) {
     assert.deepEqual(Workspace.restore(JSON.stringify({ format: 'decision-desk', version, workspace: legacy }), legacy.name), legacy);
   }
-  for (const version of [0, 6, '5']) {
+  for (const version of [0, 7, '6']) {
     assert.throws(() => Workspace.restore(JSON.stringify({ format: 'decision-desk', version, workspace: legacy }), legacy.name),
-      /version 1, 2, 3, 4 or 5/);
+      /version 1, 2, 3, 4, 5 or 6/);
   }
 });
 
