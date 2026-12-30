@@ -53,7 +53,9 @@ function demoWork() {
     notes: 'Weekday staff have started logging pickups. Weekend counts are still on paper.',
     questions: 'Should the pilot run for one more weekend?' }, [], [], FollowUp.later(-7) + 'T10:00:00.000Z');
   Workspace.putTask(project, log.id, { ...log, status: 'Blocked', blocker: 'Waiting for a copy from the weekend shift',
-    due: FollowUp.later(-1) }, pilot, FollowUp.later(-4));
+    due: FollowUp.later(-1) }, pilot, FollowUp.later(-4)).followUp = {
+    asked: FollowUp.later(-9), next: FollowUp.later(-2), nudged: FollowUp.later(-4), manager: 'Lee'
+  };
   Workspace.putTask(project, completed.id, { ...completed, status: 'Done', repeat: Repeats.rule('weeks', 1, completed.due) }, pilot);
   goal.readings.push({ id: Workspace.nextId(project), day: FollowUp.later(-1), value: 6, note: 'Weekday sample only.' });
   return project;
@@ -85,6 +87,7 @@ function repeatsDialog() {
 
 function taskRow(task, source) {
   const late = !task.completed && task.due < shownDay;
+  const prerequisite = task.after && Portfolio.byId(board().tasks, task.after);
   const date = task.completed ? 'Done ' + shortDate(task.completed) :
     task.due === shownDay ? 'Due today' : (late ? 'Overdue · ' : 'Due ') + shortDate(task.due);
   return `<div class="work-row">
@@ -97,6 +100,7 @@ function taskRow(task, source) {
         ${task.priority && task.priority !== 2 ? '<span>' + (task.priority === 1 ? 'High' : 'Low') + ' priority</span>' : ''}
         ${task.estimate ? '<span>' + task.estimate + ' min</span>' : ''}
         ${task.repeat ? '<span>Repeats · ' + esc(repeatLabel(task)) + '</span>' : ''}
+        ${prerequisite && !prerequisite.completed && !task.completed ? '<span>Waiting on: ' + esc(prerequisite.title) + '</span>' : ''}
         ${view !== 'portfolio' && task.initiative ? initiativeLink(task.initiative) : ''}
         ${source ? `<a class="source-link" href="#${decisionAnchor(source.uid)}">${source.call}: ${esc(source.title)} →</a>` : ''}</p>
       ${task.blocker ? `<p class="block-note"><b>${FollowUp.blockerLabel(task, shownDay, settings().escalate)}</b> · ${esc(task.blocker)}</p>` : ''}
@@ -149,12 +153,14 @@ function renderTaskResults() {
 function taskPanel(project) {
   const owners = [...new Set((project.tasks || []).map(t => t.owner))].sort();
   const schedules = project.tasks?.filter(t => t.repeat).length;
+  const waiting = FollowUp.waiting(project, shownDay);
   const plan = project.lastPlan?.day === shownDay && project.lastPlan;
   if (taskOwner && !owners.includes(taskOwner)) owners.push(taskOwner);
   const saved = activeTaskView();
   return `<section class="paper work" aria-labelledby="tasks-heading">
     <div class="row tools"><h2 id="tasks-heading">Tasks</h2>
       <div class="actions"><button class="link" data-action="paste-tasks">Paste tasks</button>
+      <button class="link" data-action="waiting">Waiting on${waiting.length ? ' · ' + waiting.length : ''}</button>
       ${schedules ? `<button class="link" data-action="repeats">Repeating · ${schedules}</button>` : ''}
       <button class="link" data-action="plan-day">Plan my day →</button></div>
     </div>
@@ -198,7 +204,7 @@ function savedViewDialog(id) {
     let updated;
     if (!await save((project, previous) => {
       requireCurrent(previous.views, project.views);
-      if (remove) Workspace.removeView(project, id);
+      if (remove) moveToBin(project, 'view', id);
       else {
         if (project.views?.some(v => v.id !== id && v.name.toLowerCase() === name.value.trim().toLowerCase())) {
           throw new DeskError('Choose a unique name for this view.');
@@ -210,7 +216,7 @@ function savedViewDialog(id) {
     savedTaskViewId = updated?.id;
     modal.close();
     go('today');
-    flash(remove ? 'View deleted. Tasks unchanged.' : 'View saved. Find it with Ctrl K.');
+    flash(remove ? 'View moved to Deleted items. Tasks unchanged.' : 'View saved. Find it with Ctrl K.');
   }
   $('#save-task-view').onclick = () => commit(false);
   if (saved) $('#remove-task-view').onclick = () => commit(true);
@@ -519,6 +525,8 @@ function taskDialog(id, index, initiative) {
   const origin = Portfolio.byId(board().meetings, task?.meeting);
   show(task ? 'Edit task' : 'Add task', `<form data-form="task" data-id="${task?.id || ''}">
     ${taskFields(task)}
+    ${task?.detail ? `<details><summary>Private task notes</summary><label>Notes<textarea name="taskDetail" rows="4" maxlength="4000">${esc(task.detail)}</textarea></label></details>` : ''}
+    ${task?.followUp ? '<p class="note">Changing the owner resets response tracking. A completed task will not prompt you for a reply.</p>' : ''}
     <label>Status<select name="taskStatus">${Workspace.taskStates.map(s => choice(s, s, task?.status)).join('')}</select></label>
     <label id="blocker">What is blocking this?<input name="blocker" required maxlength="240" value="${esc(task?.blocker || '')}"></label>
     <label>Linked decision<select name="taskLink">${choice(-1, 'Standalone task')}
@@ -526,11 +534,21 @@ function taskDialog(id, index, initiative) {
         selectedIndex)).join('')}
     </select></label>
     ${board().initiatives?.length ? initiativeField(initial) : ''}
+    ${board().tasks?.some(t => t.id !== task?.id && (!t.completed || t.id === task?.after)) ?
+      `<label>Must finish first<select name="taskAfter">${choice('', 'No prerequisite')}
+        ${board().tasks.filter(t => t.id !== task?.id && (!t.completed || t.id === task?.after)).map(t =>
+    choice(t.id, t.title + ' · ' + t.owner + (t.completed ? ' · Done' : ''), task?.after)).join('')}</select></label>` : ''}
     <p class="hint" id="task-context"></p>
     ${origin && location.hash !== '#' + meetingAnchor(origin.id) ? `<p class="note">From <a href="#${meetingAnchor(origin.id)}">${esc(origin.title)} · ${shortDate(Portfolio.dateOf(origin.at))}</a></p>` : ''}
     <div class="row"><button class="primary">${task ? 'Save task' : 'Add task'}</button>
+      ${task && !task.completed ? `<button type="button" class="link" data-action="delivery" data-id="${task.id}">What if?</button>` : ''}
       ${task ? `<button type="button" class="link danger" data-action="remove-task" data-id="${task.id}">Delete task</button>` : ''}</div>
   </form>`);
+  const simulate = modal.querySelector('[data-action=delivery]');
+  if (simulate) modal.querySelector('form').oninput = () => {
+    simulate.disabled = true;
+    simulate.textContent = 'Save to model changes';
+  };
   const status = modal.querySelector('[name=taskStatus]');
   const link = modal.querySelector('[name=taskLink]');
   const field = modal.querySelector('[name=initiative]');
@@ -563,13 +581,22 @@ function saveTask(project, previous, id, data, newDecision) {
   const decision = newDecision || (index >= 0 ? currentDecision(previous, project, index) : null);
   const task = id && previous.tasks.find(t => t.id === id);
   if (id) requireCurrent(task, project.tasks?.find(t => t.id === id));
-  return Workspace.putTask(project, id, {
+  const after = Number(data.get('taskAfter'));
+  if (after) requireCurrent(Portfolio.byId(previous.tasks, after), Portfolio.byId(project.tasks, after));
+  const saved = Workspace.putTask(project, id, {
     title: data.get('taskTitle'), owner: data.get('taskOwner'), due: data.get('taskDue'),
+    ...(data.has('taskAfter') ? { after } : {}),
+    ...(data.has('taskDetail') ? { detail: data.get('taskDetail') } : {}),
     planned: data.get('taskPlanned') || null, priority: Number(data.get('taskPriority')), estimate: Number(data.get('taskEstimate')),
     status: data.get('taskStatus') || 'Open', blocker: data.get('blocker'),
     repeat: repeatRule(data, task),
     initiative: decision?.initiative || checkedInitiative(project, previous, data.get('initiative'))
   }, decision);
+  if (after) {
+    try { Workspace.checkDependencies(project.tasks); }
+    catch (error) { throw new DeskError(error.message); }
+  }
+  return saved;
 }
 
 async function toggleTask(id) {
@@ -592,7 +619,8 @@ function weeklyReview() {
   const section = (label, rows, format) => `<section class="paper agenda"><h2>${label} · ${rows.length}</h2>
     ${rows.map(row => '<div class="agenda-item"><div>' + format(row) + '</div></div>').join('') || '<p class="note">None this week.</p>'}</section>`;
   return intro('Weekly review', shortDate(week.from) + ' – ' + shortDate(week.to) + ' · All owners',
-    '<button class="secondary" data-action="focus-tasks" data-id="week">Next 7 days</button><button class="primary" data-action="week-brief">Week brief</button>') +
+    '<button class="secondary" data-action="focus-tasks" data-id="week">Next 7 days</button><button class="secondary" data-action="week-brief">Week brief</button>' +
+    '<button class="primary" data-action="leadership">Leadership update</button>') +
     `<div class="spread daily">
       <div>
         ${section('Completed', week.completed, t => `<b>${esc(t.title)}</b><p>${esc(t.owner)} · ${shortDate(t.completed)}</p>`)}
@@ -715,7 +743,7 @@ function reminderDialog() {
     access === 'denied' ? 'Notifications blocked. Allow them in site settings or use the calendar.' :
     access === 'unsupported' ? 'Browser alerts unavailable. Use the calendar instead.' :
     enabled ? 'On at ' + saved + ' in this browser.' : 'Off. Only this browser will be notified.';
-  show('Reminders', `<p class="note">${esc(project.name)}${desk === 'sample' ? ' (demo)' : ''} · All owners. Tasks, outcome reviews, goals, meeting check-ins and blockers older than ${count(settings().escalate, 'day')}.</p>
+  show('Reminders', `<p class="note">${esc(project.name)}${desk === 'sample' ? ' (demo)' : ''} · All owners. Tasks, requests, outcome reviews, goals, meeting check-ins and blockers older than ${count(settings().escalate, 'day')}.</p>
     <label>Remind me at (local time)<input id="reminder-time" type="time" required value="${Reminders.validTime(saved) ? saved : '09:00'}"></label>
     <section class="manage">
       <h3>Browser alerts</h3>

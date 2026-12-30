@@ -29,12 +29,14 @@ const Guidance = (() => {
       }
     }
     const result = new Map();
+    const openTasks = new Map((project.tasks || []).filter(t => !t.completed).map(t => [t.id, t.title]));
     for (const task of project.tasks || []) {
       if (task.completed) continue;
       const item = decisions.get(task.decision);
       const plan = item?.plan;
       const review = task.reviewRound !== undefined || follow.matchesReview(task, item);
       const hold = archived.has(task.initiative) ? 'Archived initiative' :
+        openTasks.has(task.after) ? 'Waiting on ' + openTasks.get(task.after) :
         task.repeat?.paused ? 'Repeat paused' :
         review && task.reviewRound < plan.results.length ? 'Result already logged for this review' :
         review && plan.due > tomorrow ? 'Review moved to ' + when(plan.due, today) :
@@ -85,10 +87,18 @@ const Guidance = (() => {
     const archived = item => byInitiative.get(item.initiative)?.initiative.archived;
     const meetings = portfolio.upcoming(project);
     const context = signals(project, today, meetings);
-    const linked = new Map(), covered = new Set();
+    const linked = new Map(), covered = new Set(), requested = new Set();
     const items = [];
     function suggest(kind, title, reason, action, id, label) {
       items.push({ kind, title, reason, action, id, label });
+    }
+    for (const { task, age, escalate, due, status } of follow.waiting(project, today)) {
+      if (!due) continue;
+      requested.add(task.id);
+      covered.add(task.initiative);
+      const blocker = task.blocker ? ' · ' + follow.blockerLabel(task, today, follow.preferences(project).escalate) : '';
+      suggest('waiting', task.title, task.owner + ' · ' + status + ' · ' + count(age, 'day') + ' since request' + blocker,
+        'request', task.id, escalate ? 'Draft escalation' : 'Follow up');
     }
     for (const t of follow.workload(project.tasks, today).open) {
       if (archived(t)) continue;
@@ -97,7 +107,7 @@ const Guidance = (() => {
         if (!linked.has(t.decision)) linked.set(t.decision, []);
         linked.get(t.decision).push(t);
       }
-      if (!t.blocker || signal?.hold) continue;
+      if (!t.blocker || signal?.hold || requested.has(t.id)) continue;
       const aged = planner.shiftDate(t.blockedSince, escalate) < today;
       if (!aged && !signal && t.due > today) continue;
       covered.add(t.initiative);

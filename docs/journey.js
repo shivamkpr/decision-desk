@@ -11,7 +11,7 @@ function welcome() {
         <button class="secondary" data-action="start" data-id="own">${app.own.notes.length || app.own.ideas.length || app.own.decisions.length || app.own.tasks?.length || app.own.initiatives?.length || app.own.goals?.length ? 'Open my desk' : 'Start my desk'}</button>
       </div>
       <button class="link" data-action="start" data-id="sample">Explore the demo · Feedback to roadmap →</button>
-      <p class="note">Local to this browser. No account, API key or uploads.</p>
+      <p class="note">Local to this browser by default. Microsoft 365 is optional.</p>
     </div>
     <aside class="specimen" aria-label="Example decision">
       <div class="row"><h3>Kiln Club</h3><span>Fictional example</span></div>

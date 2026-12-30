@@ -72,6 +72,33 @@ body:not([data-page=welcome]) .intro h1 { font-size: 2.25rem; margin: 8px 0; }
 .auto-plan, .auto-plan .link { font-size: .8rem; overflow-wrap: anywhere; }
 .auto-plan .link { min-height: 36px; }
 .plan-reason { display: block; font-size: .78rem; line-height: 1.5; margin-top: 4px; color: var(--green); }
+.manage .actions + .actions { margin-top: 8px; }
+.intake .plan-line { grid-template-columns: minmax(0,1fr); }
+.intake details label { display: block; margin-top: 8px; }
+.intake .sheet-list { scroll-padding-block: 12px; }
+.intake .check:has(:disabled) { color: var(--muted); cursor: default; }
+.intake > details { max-height: 18dvh; overflow: auto; }
+.intake summary { font-size: .84rem; }
+.intake .sheet-end { position: static; }
+.simulation .fields, .intake .fields { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.simulation .sheet-list { max-height: clamp(140px, 92dvh - 608px, 34dvh); }
+.simulation .planning-summary b { color: var(--green); }
+.simulation summary { font-size: .84rem; }
+.projection-date { font: .82rem/1.55 var(--mono); max-width: 32ch; overflow-wrap: anywhere; }
+.plan-change { padding-block: 12px; }
+.plan-change + .plan-change { border-top: 1px solid var(--line); }
+.batch-sheet .plan-line .actions { gap: 8px; }
+.batch-sheet .plan-line .work-title { text-align: left; }
+.connected, .setup-code, dialog code, .batch-sheet, dialog [role=alert] { overflow-wrap: anywhere; }
+.connected > p, .connected .actions, .setup-code { margin-block: 12px; }
+.setup-code { padding: 12px; background: var(--paper); border-radius: 8px; }
+fieldset.permissions:not([hidden]) { gap: 0; }
+.chat-list button { width: 100%; padding: 12px 8px; display: block; text-align: left; }
+.chat-list button + button { border-top: 1px solid var(--line); }
+.drive .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.drive ul { max-height: 24dvh; margin-block: 8px; padding: 12px 24px; font-size: .88rem; }
+.drive li + li { margin-top: 8px; }
+.drive h3 { margin-bottom: 8px; }
 .daily-summary { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: -8px 0 24px; align-items: center; }
 .daily-summary button { min-height: 36px; padding: 0; color: var(--muted); font-size: .8rem; font-weight: 400; }
 .daily-summary strong { color: var(--ink); font: 600 .9rem var(--mono); margin-right: 4px; }
@@ -133,6 +160,7 @@ dialog:has(.command-palette) { width: min(92vw, 760px); padding-bottom: 16px; }
 .portfolio .row h2 { margin: 0; }
 .portfolio .row { gap: 4px 12px; }
 .portfolio .empty { padding: 32px 12px; box-shadow: none; }
+.portfolio .empty .actions { justify-content: center; }
 .portfolio :is(.entry, .initiative-row, .goal-row) { border-top: 1px solid var(--line); padding: 14px 0; }
 .portfolio .row + .goal-row, .portfolio .verbatim + .goal-row { margin-top: 12px; }
 .portfolio :is(.entry, .initiative-row, .goal-row):last-child { padding-bottom: 0; }
@@ -221,6 +249,9 @@ dialog:has(#capture-fields) > .row { flex-shrink: 0; }
   .intro .actions button { flex: initial; }
 }
 @media (max-width: 540px) {
+  .simulation .fields, .intake .fields, .drive .fields { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  .simulation .sheet-list, .delivery-review .sheet-list, .intake .sheet-list, #report-body { max-height: none; }
+  dialog [data-form=task] > .row { flex-wrap: wrap; }
   .top { margin-inline: 16px; gap: 12px; }
   .brand { font-size: 1.15rem; }
   #workspace { font-size: .76rem; margin-left: auto; }

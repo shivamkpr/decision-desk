@@ -5,7 +5,8 @@ const FollowUp = (() => {
   const phases = ['Planned', 'In progress', 'Shipped', 'On hold', 'Stopped'];
   const directions = ['At least', 'At most'];
   const actions = ['Keep', 'Reconsider', 'Stop'];
-  const defaults = { owner: 'Me', focus: 3, minutes: 0, allowance: 30, escalate: 3, stale: 14, reviewDays: 14, audience: 'Team', autoPlan: false };
+  const defaults = { owner: 'Me', focus: 3, minutes: 0, allowance: 30, escalate: 3, stale: 14, reviewDays: 14,
+    responseDays: 7, audience: 'Team', autoPlan: false };
   const preferences = project => project.preferences || defaults;
   const currentDate = (date = new Date()) => {
     const year = date.getFullYear();
@@ -165,6 +166,42 @@ const FollowUp = (() => {
     return (days ? 'Blocked ' + measured(days, 'days') : 'Blocked') + (days > threshold ? ' · Raise at standup' : '');
   }
 
+  function delegated(project, task) {
+    return !task.completed && (Boolean(task.followUp) || task.owner.toLowerCase() !== preferences(project).owner.toLowerCase());
+  }
+
+  function waiting(project, today = currentDate()) {
+    const { responseDays = defaults.responseDays } = preferences(project);
+    const archived = new Set(project.initiatives?.filter(i => i.archived).map(i => i.id));
+    return (project.tasks || []).filter(t => delegated(project, t) && !archived.has(t.initiative) && !t.repeat?.paused)
+      .map(task => {
+        const log = task.followUp;
+        const age = log ? Math.max(0, (Date.parse(today) - Date.parse(log.asked)) / 86400000) : 0;
+        const due = Boolean(log && !log.replied && log.next <= today);
+        const escalate = due && age > responseDays && !log.escalated;
+        const status = !log ? 'No request logged' : log.replied ? 'Reply logged ' + log.replied :
+          escalate ? 'Escalation due' : due ? (log.next < today ? 'Follow-up overdue' : 'Follow up today') :
+            'Check ' + log.next;
+        return { task, age, due, escalate, status };
+      }).sort((a, b) => Number(b.escalate) - Number(a.escalate) || Number(b.due) - Number(a.due) ||
+        a.task.due.localeCompare(b.task.due) || a.task.owner.localeCompare(b.task.owner));
+  }
+
+  function draftRequest(project, task, escalation, manager) {
+    const initiative = project.initiatives?.find(i => i.id === task.initiative);
+    const context = initiative ? ' for ' + initiative.name : '';
+    const owner = preferences(project).owner;
+    const log = task.followUp;
+    const body = escalation ?
+      'I need help unblocking “' + task.title + '”' + context + '. ' + task.owner + ' owns it, and it’s due ' + task.due +
+        '.' + (log && !log.replied ? ' I asked on ' + log.asked + ' and haven’t logged a reply.' : '') +
+        '\n\nCould you confirm whether ' + task.owner + ' can deliver or suggest another owner and date?' :
+      'Could you confirm the next step and delivery date for “' + task.title + '”' + context + '? The current deadline is ' +
+        task.due + '. If that’s at risk, please flag what you need from me.';
+    const to = escalation ? manager : task.owner;
+    return (to ? 'Hi ' + to + ',' : 'Hi,') + '\n\n' + body + '\n\nThanks' + (owner === 'Me' ? '' : ',\n' + owner);
+  }
+
   function measured(value, unit) {
     if (Math.abs(value) === 1 && /^(seconds|minutes|hours|days|weeks|months|percentage points)$/i.test(unit)) {
       unit = unit.slice(0, -1);
@@ -260,7 +297,7 @@ const FollowUp = (() => {
   }
 
   return { phases, directions, actions, preferences, currentDate, later, deadlines, compare, signal, latestByIdea, agenda, matchesReview,
-    workload, reviewTasks, blockerLabel, measured, target, brief, dayBrief, capacityBrief, plain };
+    workload, reviewTasks, blockerLabel, measured, target, brief, dayBrief, capacityBrief, plain, delegated, waiting, draftRequest };
 })();
 
 if (typeof module !== 'undefined') module.exports = FollowUp;

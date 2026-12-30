@@ -40,7 +40,7 @@ try {
     localStorage.setItem(probe, '0'.repeat(size));
     localStorage.removeItem(probe);
   }
-  storageLabel = navigator.locks ? 'Browser storage · No uploads' : 'Browser storage · Edit in one tab at a time';
+  storageLabel = navigator.locks ? 'Saved in this browser' : 'Browser storage · Edit in one tab at a time';
 } catch {
   const seed = app || initial();
   store = deskStore(() => seed);
@@ -181,8 +181,10 @@ async function saveBatch(change, destination, filters) {
   let batch;
   if (!await save((project, previous, state) => {
     const before = structuredClone(project);
+    const drive = state.drive;
     const message = change(project, previous, state);
     batch = { desk, before, after: project, message };
+    if (state.drive !== drive) batch.sync = { before: drive, after: state.drive };
   })) return;
   if (desk !== app.active) return;
   lastBatch = batch;
@@ -213,8 +215,12 @@ function batchReceipt() {
 async function undoBatch() {
   const batch = lastBatch;
   if (!batch || batch.desk !== app.active || writing) return;
-  if (await save(project => {
+  if (await save((project, previous, state) => {
     requireCurrent(batch.after, project);
+    if (batch.sync) {
+      requireCurrent(batch.sync.after, state.drive);
+      state.drive = batch.sync.before;
+    }
     Workspace.replace(project, batch.before);
   })) {
     lastBatch = undefined;
@@ -522,9 +528,13 @@ function workspaceDialog() {
       <h3>Manage ${esc(board().name)}</h3>
       <button data-action="preferences" class="link">Customize desk →</button>
       <p id="inventory" role="status">${inventory(board())}</p>
+      <div class="actions">
+        ${sample ? '' : '<button data-action="connect" class="secondary">Connect Microsoft 365</button>'}
+        <button data-action="deleted" class="secondary">Deleted items · ${board().deleted?.length || 0}</button>
+      </div>
       <div class="actions"><button data-action="backup" class="secondary">Download backup</button>
         <button data-action="restore" class="secondary">Restore backup</button></div>
-      <p class="note">Use anonymous IDs and nonsensitive notes. Browser data and JSON backups are not encrypted by this app. Backups include meeting notes, task snapshots, quotes and desk preferences.</p>
+      <p class="note">Use anonymous IDs and nonsensitive notes. Browser data and JSON backups aren’t encrypted by this app. Backups include private notes, quotes, deleted items and preferences. Account access stays separate.</p>
       <button data-action="reset" class="link danger">${sample ? 'Reset sample' : 'Clear my desk'}</button>
     </section>`);
 }
@@ -613,7 +623,7 @@ function inventory(project) {
     count(project.decisions.length, 'decision'), count(project.views?.length || 0, 'saved view'),
     count(project.initiatives?.length || 0, 'initiative'), count(project.goals?.length || 0, 'goal'),
     count(project.meetings?.length || 0, 'meeting'), count(project.drafts?.length || 0, 'meeting draft'),
-    count(project.formats?.length || 0, 'custom format'),
+    count(project.formats?.length || 0, 'custom format'), count(project.deleted?.length || 0, 'deleted item'),
     project.preferences ? 'Custom preferences' : 'Default preferences',
     project.preferences?.autoPlan ? 'Auto-plan on' : 'Auto-plan off'].join(' · ');
 }
@@ -716,7 +726,7 @@ function restoreDialog() {
 function replaceDialog(replacement, reset = false) {
   const name = esc(board().name);
   confirmDialog(reset ? 'Discard changes?' : 'Restore ' + name + '?',
-    `<p>This replaces <b>${name}</b> only. It cannot be undone.</p>
+    `<p>This replaces <b>${name}</b>, including Deleted items. It cannot be undone.</p>
       <h3>Current desk</h3><p>${inventory(board())}</p>
       <h3>${reset ? 'After reset' : 'From backup'}</h3><p>${inventory(replacement)}</p>
       <p class="note">${memoryOnly ? 'This temporary copy won’t change saved alerts. Turn them off in Reminders.' :
@@ -725,6 +735,7 @@ function replaceDialog(replacement, reset = false) {
       if (!await save((project, previous, state) => {
         requireCurrent(previous, project);
         Workspace.replace(project, replacement);
+        if (app.active === 'own') delete state.drive;
         if (!memoryOnly && state.reminders) delete state.reminders[app.active];
       })) return;
       selected = undefined;
@@ -750,20 +761,67 @@ function removeDialog(kind, id) {
       '</p><p>Saved decisions keep their copies of this quote.';
   } else if (kind === 'task') {
     const task = board().tasks.find(task => task.id === Number(id));
+    const dependents = board().tasks.filter(t => t.after === task.id).length;
     description = esc(task.title) + '</p><p>' + (task.repeat ? 'This also stops future repeats. ' : '') +
+      (dependents ? count(dependents, 'task') + ' will no longer wait for it. ' : '') +
       'The linked decision and evidence will not change.';
   } else {
     const decision = board().decisions[Number(id)];
     description = `<b>${esc(decision.call)}: ${esc(decision.title)}</b></p><p>${esc(decision.reason)}</p><p>Tasks stay on Today but lose this link. The original notes and ideas will not change.`;
   }
-  confirmDialog('Delete ' + kind + '?', `<p>${description}</p><p>You can undo this until the next desk change or reload. Keep a backup for longer-term recovery.</p>`,
+  confirmDialog('Delete ' + kind + '?', `<p>${description}</p><p>Restore it from ${esc(board().name)} → Deleted items, even after a reload.</p>`,
     'Delete ' + kind, async () => {
       await saveBatch((project, previous) => {
         requireCurrent(previous, project);
-        Workspace.remove(project, kind, id);
+        moveToBin(project, kind, id);
         return 'Deleted ' + kind + '.';
       }, view, view === 'today' ? taskFilters() : undefined);
     });
+}
+
+function moveToBin(project, kind, id) {
+  try { Workspace.remove(project, kind, id); }
+  catch (error) { throw new DeskError(error.message); }
+}
+
+function deletedDialog() {
+  const entries = board().deleted || [];
+  const title = item => item.title || item.name || item.text || item.session?.title || 'Untitled draft';
+  show('Deleted items', `<div class="batch-sheet">
+    <p class="note">${esc(board().name)} · ${entries.length} of ${Workspace.binLimit}. Restore individual records in any order. When this list is full, restore or permanently remove an item before deleting another.</p>
+    ${entries.length ? `<div class="sheet-list">${entries.map(({ kind, item, at }, i) =>
+      `<div class="plan-line"><div><b>${esc(title(item))}</b>
+        <p class="caption">${esc(kind)} · Deleted ${esc(new Date(at).toLocaleString())}</p></div>
+        <div class="actions"><button class="secondary" data-recover="${i}">Restore</button>
+          <button class="link danger" data-purge="${i}">Delete forever</button></div></div>`).join('')}</div>
+      <p class="note">Existing links and newer assignments take priority. Restoring a repeating task also restores its schedule.</p>` :
+      '<p>Nothing to restore. Deleted tasks, decisions, notes, ideas, views, meeting formats and discarded drafts appear here.</p>'}
+    </div>`);
+  for (const button of modal.querySelectorAll('[data-recover], [data-purge]')) {
+    button.onclick = () => {
+      const index = Number(button.dataset.recover ?? button.dataset.purge);
+      const item = entries[index].item;
+      if (button.hasAttribute('data-recover')) {
+        return saveBatch((project, previous) => {
+          requireCurrent(previous, project);
+          let skipped;
+          try { skipped = Workspace.recover(project, index); }
+          catch (error) { throw new DeskError('Not restored. ' + error.message); }
+          return 'Restored ' + title(item) + '.' + (skipped ? ' ' + count(skipped, 'link') + ' could not be restored.' : '');
+        }, view, view === 'today' ? taskFilters() : undefined);
+      }
+      confirmDialog('Delete permanently?', `<p>${esc(title(item))}</p><p>This removes the item from this desk’s recovery list. It won’t remove historical snapshots or existing backups.</p>`, 'Delete forever', async () => {
+        if (!await save((project, previous) => {
+          requireCurrent(previous.deleted, project.deleted);
+          project.deleted.splice(index, 1);
+        })) return;
+        lastBatch = undefined;
+        modal.close();
+        render();
+        flash('Removed from Deleted items.');
+      });
+    };
+  }
 }
 
 function go(page) {
@@ -831,6 +889,8 @@ async function act(action, id) {
       go('today');
       break;
     case 'week-brief': weekBriefDialog(); break;
+    case 'leadership': leadershipDialog(); break;
+    case 'delivery': deliveryDialog(Number(id)); break;
     case 'undo-batch': await undoBatch(); break;
     case 'dismiss-batch':
       lastBatch = undefined;
@@ -853,6 +913,8 @@ async function act(action, id) {
       break;
     case 'task': taskDialog(id); break;
     case 'repeats': repeatsDialog(); break;
+    case 'waiting': waitingDialog(); break;
+    case 'request': requestDialog(Number(id)); break;
     case 'paste-tasks': pasteTasksDialog(); break;
     case 'follow-ups': followUpsDialog(); break;
     case 'plan-day': planDayDialog(); break;
@@ -912,6 +974,8 @@ async function act(action, id) {
       break;
     case 'close': modal.close(); break;
     case 'workspace': workspaceDialog(); break;
+    case 'deleted': deletedDialog(); break;
+    case 'connect': connectionDialog(); break;
     case 'switch': await switchBoard(app.active === 'sample' ? 'own' : 'sample'); break;
     case 'backup': downloadBackup(); break;
     case 'restore': restoreDialog(); break;
@@ -961,6 +1025,9 @@ async function act(action, id) {
         <p>Ask the desk explains what needs attention or what fits in a short gap. Each answer uses this desk’s own records.</p>
         <p>Choose Repeat on a task to bring it back after completion. In Customize desk, turn on automatic planning for the default owner. Adjust the picks on Today without moving deadlines.</p>
         <p>Use Reminders for local alerts or a private calendar check-in. Create reusable agendas under Meetings.</p>
+        <p>Track requests in Tasks → Waiting on. Compare delivery dates under Portfolio → What if? Prepare a leadership update in Weekly review.</p>
+        <h3>Bring your work over</h3>
+        <p>Open My desk to connect Microsoft 365 or manage backups. Deleted items survive a reload. Microsoft 365 requires the optional local connector.</p>
         <h3>Rank ideas</h3>
         <p>Reach counts distinct member IDs per idea. Value per day multiplies reach by estimated impact (1 to 3), then divides by estimated work days. Ties favor reach, then less effort, then ID.</p>
         <p>These are points, not revenue or forecasts. One repeated request counts once. Different ideas can help the same member.</p>
@@ -1076,7 +1143,7 @@ document.addEventListener('submit', async event => {
   data.delete('include');
   for (const [name, value] of data.entries()) {
     if (form.dataset.form === 'result' && name === 'due' && !value) continue;
-    if (['taskPlanned', 'initiative'].includes(name) && !value) continue;
+    if (['taskPlanned', 'taskDetail', 'initiative', 'taskAfter'].includes(name) && !value) continue;
     if (!value.trim()) {
       const input = form.elements.namedItem(name);
       input.setCustomValidity('Enter more than spaces.');
@@ -1265,3 +1332,4 @@ modal.addEventListener('close', refreshDay);
 setInterval(refreshDay, 60_000);
 render();
 if (view === 'decisions' && location.hash.startsWith('#decision-')) focusPage();
+resumeConnection();

@@ -35,6 +35,7 @@ const Workspace = (() => {
     return p === undefined || (fields(p, Object.keys(follow.preferences({}))) && named(p.owner, 48) &&
       bounded(p.focus, 1, 20) && bounded(p.minutes, 0, 1440) && bounded(p.allowance, 1, 1440) &&
       bounded(p.escalate, 0, 90) && bounded(p.stale, 1, 365) && bounded(p.reviewDays, 1, 365) &&
+      (p.responseDays === undefined || bounded(p.responseDays, 1, 90)) &&
       audiences.includes(p.audience) && (p.autoPlan === undefined || typeof p.autoPlan === 'boolean'));
   }
 
@@ -73,6 +74,13 @@ const Workspace = (() => {
         (row.include === undefined || typeof row.include === 'boolean'));
   }
 
+  function validFormat(f) {
+    return fields(f, ['id', 'name', 'prompts', 'interval']) && positive(f.id) &&
+      named(f.name, 60) && text(f.prompts, 1200) && bounded(f.interval, 0, 365);
+  }
+
+  const validSource = item => item.sourceKey === undefined || named(item.sourceKey, 512);
+
   function validatePortfolio(project) {
     const { goals = [], initiatives = [], formats = [], meetings = [] } = project;
     const collection = (rows, valid, label) => {
@@ -91,11 +99,10 @@ const Workspace = (() => {
     }
     collection(goals, validGoal, 'goal');
     const goalIds = new Set(goals.map(g => g.id));
-    collection(initiatives, i => fields(i, ['id', 'name', 'owner', 'brief', 'goal', 'created', 'archived']) &&
+    collection(initiatives, i => fields(i, ['id', 'name', 'owner', 'brief', 'goal', 'created', 'archived', 'sourceKey']) && validSource(i) &&
       positive(i.id) && named(i.name, 80) && named(i.owner, 48) && optional(i.brief, 1000) &&
       (i.goal === null || goalIds.has(i.goal)) && day(i.created) && typeof i.archived === 'boolean', 'initiative');
-    collection(formats, f => fields(f, ['id', 'name', 'prompts', 'interval']) && positive(f.id) &&
-      named(f.name, 60) && text(f.prompts, 1200) && bounded(f.interval, 0, 365), 'meeting format');
+    collection(formats, validFormat, 'meeting format');
     const initiativeIds = new Set(initiatives.map(i => i.id));
     if (!Array.isArray(meetings) || !meetings.every(m =>
       fields(m, ['id', 'initiative', 'title', 'format', 'prompts', 'notes', 'questions', 'at', 'next', 'interval',
@@ -162,7 +169,7 @@ const Workspace = (() => {
   function validDecision(item, sample) {
     if (item?.kind === 'direct') {
       return fields(item, ['kind', 'call', 'title', 'reason', 'owner', 'measure', 'option', 'date', 'sample',
-        'plan', 'uid', 'initiative', 'meeting']) && item.call === 'Decision' && item.sample === sample &&
+        'plan', 'uid', 'initiative', 'meeting', 'sourceKey']) && validSource(item) && item.call === 'Decision' && item.sample === sample &&
         positive(item.uid) && singleLine(item.title, 120) && text(item.reason, 500) && named(item.owner, 48) &&
         optional(item.measure, 180) && optional(item.option, 240) && timestamp(item.date) && validPlan(item.plan);
     }
@@ -185,21 +192,45 @@ const Workspace = (() => {
         (item.rank === 1 ? alt.score <= item.score : alt.score >= item.score));
   }
 
+  function validFollowUp(row) {
+    return row === undefined || fields(row, ['asked', 'next', 'manager', 'nudged', 'replied', 'escalated']) &&
+      day(row.asked) && day(row.next) && row.next >= row.asked && (row.manager === '' || named(row.manager, 48)) &&
+      ['nudged', 'replied', 'escalated'].every(key => row[key] === undefined || day(row[key]) && row[key] >= row.asked);
+  }
+
   function validTask(task, decisions) {
     return fields(task, ['id', 'title', 'owner', 'due', 'status', 'decision', 'blockedSince', 'blocker', 'completed',
-      'planned', 'priority', 'estimate', 'reviewRound', 'initiative', 'meeting', 'repeat']) &&
+      'planned', 'priority', 'estimate', 'reviewRound', 'initiative', 'meeting', 'repeat', 'after', 'followUp', 'sourceKey', 'detail']) &&
       positive(task.id) && singleLine(task.title, 140) && singleLine(task.owner, 48) && day(task.due) &&
+      validSource(task) && validFollowUp(task.followUp) && (task.detail === undefined || text(task.detail, 4000)) &&
+      (task.after === undefined || positive(task.after) && task.after !== task.id) &&
       (!Object.hasOwn(task, 'repeat') || task.reviewRound === undefined && repeats.valid(task.repeat, task.due)) &&
       (!Object.hasOwn(task, 'planned') || task.planned === null || day(task.planned)) &&
       (!Object.hasOwn(task, 'priority') || [1, 2, 3].includes(task.priority)) &&
       (!Object.hasOwn(task, 'estimate') || Number.isInteger(task.estimate) && task.estimate >= 0 && task.estimate <= 1440) &&
-      taskStates.includes(task.status) && (task.decision === null || decisions.has(task.decision)) &&
-      (!decisions.get(task.decision)?.initiative || decisions.get(task.decision).initiative === task.initiative) &&
+      taskStates.includes(task.status) && (task.decision === null || positive(task.decision) && (!decisions || decisions.has(task.decision))) &&
+      (!decisions?.get(task.decision)?.initiative || decisions.get(task.decision).initiative === task.initiative) &&
       (!Object.hasOwn(task, 'reviewRound') || (Number.isInteger(task.reviewRound) && task.reviewRound >= 0 &&
-        task.reviewRound <= decisions.get(task.decision)?.plan?.results.length)) &&
+        task.decision !== null && (!decisions || task.reviewRound <= decisions.get(task.decision)?.plan?.results.length))) &&
       (task.status === 'Blocked' ? day(task.blockedSince) && singleLine(task.blocker, 240) :
         task.blockedSince === undefined && task.blocker === undefined) &&
       (task.status === 'Done' ? day(task.completed) : task.completed === undefined);
+  }
+
+  function checkDependencies(tasks) {
+    const predecessors = new Map(tasks.map(t => [t.id, t.after]));
+    const visited = new Set();
+    for (const t of tasks) {
+      const path = new Set();
+      let id = t.id;
+      while (id != null && !visited.has(id)) {
+        if (!predecessors.has(id)) throw new Error('A prerequisite task is missing. Choose another task.');
+        if (path.has(id)) throw new Error('These dependencies form a loop. Remove a prerequisite.');
+        path.add(id);
+        id = predecessors.get(id);
+      }
+      for (const key of path) visited.add(key);
+    }
   }
 
   function validView(view) {
@@ -213,15 +244,78 @@ const Workspace = (() => {
     }
   }
 
+  const bins = { idea: 'ideas', note: 'notes', decision: 'decisions', task: 'tasks',
+    format: 'formats', draft: 'drafts', view: 'views' };
+  const binLimit = 50;
+  // A child may still be in Deleted items when its parent is removed or restored.
+  function withDeleted(project, kind) {
+    return [...(project[bins[kind]] || []), ...(project.deleted || []).filter(e => e.kind === kind).map(e => e.item)];
+  }
+
+  function validateHistory(project) {
+    const { deleted = [], report } = project;
+    const initiatives = new Set(project.initiatives?.map(i => i.id));
+    const meetings = new Map(project.meetings?.map(m => [m.id, m]));
+    const valid = {
+      idea: row => fields(row, ideaFields) && validIdea(row),
+      note: row => validNote(row, new Set(ideaId(row?.idea) ? [row.idea] : [])),
+      decision: row => validDecision(row, project.name === 'Kiln Club'),
+      task: row => validTask(row),
+      format: validFormat, view: validView,
+      draft: row => validDraft(row, initiatives, meetings)
+    };
+    if (!Array.isArray(deleted) || deleted.length > binLimit || !deleted.every(entry => {
+      if (!fields(entry, ['kind', 'at', 'item', 'links']) || !timestamp(entry.at) ||
+          typeof entry.kind !== 'string' || !Object.hasOwn(valid, entry.kind) || !valid[entry.kind](entry.item)) return false;
+      const { kind, item, links } = entry;
+      if (item.initiative !== undefined && !initiatives.has(item.initiative) ||
+          item.meeting !== undefined && !meetings.has(item.meeting)) return false;
+      return links === undefined || Array.isArray(links) && links.every(link => {
+        if (kind === 'idea') return validNote(link, new Set([item.id])) && link.idea === item.id;
+        if (kind === 'task') return positive(link);
+        return kind === 'decision' && item.uid && fields(link, ['id', 'round']) && positive(link.id) &&
+          (link.round === undefined || bounded(link.round, 0, item.plan?.results.length));
+      });
+    })) throw new Error('Check deleted items and their links.');
+    for (const kind of new Set(deleted.map(e => e.kind))) {
+      const ids = withDeleted(project, kind).map(item => kind === 'decision' ? item.uid : item.id);
+      if (!unique(ids.filter(id => id !== undefined))) throw new Error('Check deleted items for duplicate IDs.');
+    }
+    if (report === undefined) return;
+    const list = (items, check) => Array.isArray(items) && items.every(row => positive(row?.id) && check(row)) &&
+      unique(items.map(row => row.id));
+    if (!fields(report, ['day', 'tasks', 'decisions', 'goals']) || !day(report.day) ||
+        !list(report.tasks, row => fields(row, ['id', 'owner', 'due', 'status']) && singleLine(row.owner, 48) &&
+          day(row.due) && taskStates.includes(row.status)) ||
+        !list(report.decisions, row => fields(row, ['id', 'round']) && bounded(row.round, 0, Number.MAX_SAFE_INTEGER)) ||
+        !list(report.goals, row => fields(row, ['id', 'reading']) && (row.reading === null || positive(row.reading)))) {
+      throw new Error('Check the leadership update baseline.');
+    }
+  }
+
   // Older desks have no counter. Include historical IDs so deleting evidence never frees its number.
   function highestId(project) {
     let highest = 0;
-    for (const item of [...project.ideas, ...project.decisions]) {
-      if (item.id?.startsWith('idea-')) highest = Math.max(highest, Number(item.id.slice(5)));
-      if (item.uid) highest = Math.max(highest, item.uid);
-      for (const note of item.evidence || []) highest = Math.max(highest, note.id);
+    function idea(id) {
+      if (id?.startsWith('idea-')) highest = Math.max(highest, Number(id.slice(5)));
     }
-    for (const note of project.notes) highest = Math.max(highest, note.id);
+    function note(row) {
+      highest = Math.max(highest, row.id);
+      idea(row.idea);
+      for (const review of row.reviews || []) {
+        idea(review.from);
+        idea(review.target);
+        idea(review.candidate);
+      }
+    }
+    function decision(row) {
+      idea(row.id);
+      if (row.uid) highest = Math.max(highest, row.uid);
+      for (const snapshot of row.evidence || []) note(snapshot);
+    }
+    for (const item of project.ideas) idea(item.id);
+    for (const item of project.decisions) decision(item);
+    for (const item of project.notes) note(item);
     for (const task of project.tasks || []) highest = Math.max(highest, task.id);
     for (const view of project.views || []) highest = Math.max(highest, view.id);
     for (const key of ['goals', 'initiatives', 'formats', 'meetings', 'drafts']) {
@@ -236,12 +330,26 @@ const Workspace = (() => {
       for (const id of meeting.done) highest = Math.max(highest, id);
       for (const d of meeting.decisions) highest = Math.max(highest, d.uid);
     }
+    for (const { kind, item, links = [] } of project.deleted || []) {
+      if (kind === 'idea') idea(item.id);
+      else if (kind === 'decision') decision(item);
+      else if (kind === 'note') note(item);
+      else highest = Math.max(highest, item.id);
+      if (kind === 'task') highest = Math.max(highest, item.after || 0, item.decision || 0);
+      for (const link of links) {
+        if (kind === 'idea') note(link);
+        else highest = Math.max(highest, link.id ?? link);
+      }
+    }
+    for (const rows of Object.values(project.report || {})) {
+      if (Array.isArray(rows)) for (const row of rows) highest = Math.max(highest, row.id, row.reading || 0);
+    }
     return highest;
   }
 
   function validate(project, name) {
     if (!fields(project, ['name', 'ideas', 'notes', 'decisions', 'lastId', 'tasks', 'views',
-      'goals', 'initiatives', 'meetings', 'drafts', 'formats', 'preferences', 'lastPlan']) ||
+      'goals', 'initiatives', 'meetings', 'drafts', 'formats', 'preferences', 'lastPlan', 'deleted', 'report']) ||
         !['My desk', 'Kiln Club'].includes(name) || project.name !== name ||
         ![project.ideas, project.notes, project.decisions].every(Array.isArray)) {
       throw new Error('Invalid workspace. Restore a backup of ' + name + ' only.');
@@ -265,12 +373,17 @@ const Workspace = (() => {
         !unique(tasks.map(task => task.id))) {
       throw new Error('Check task IDs, owners, dates, priorities, estimates, blockers and decision links.');
     }
+    checkDependencies(tasks);
     const { views = [] } = project;
     if (!Array.isArray(views) || views.length > 20 || !views.every(validView) ||
         !unique(views.map(view => view.id)) || !unique(views.map(view => view.name.toLowerCase()))) {
       throw new Error('Check saved view IDs, unique names and filters (maximum 20 views).');
     }
     validatePortfolio(project);
+    for (const list of [tasks, decisions, project.initiatives || []]) {
+      if (!unique(list.map(row => row.sourceKey).filter(Boolean))) throw new Error('Duplicate source record.');
+    }
+    validateHistory(project);
     const highest = highestId(project);
     const last = project.lastId ?? highest;
     if (!Number.isSafeInteger(last) || last < highest || last > maxId || project.lastId === null) {
@@ -280,15 +393,21 @@ const Workspace = (() => {
   }
 
   function backup(project) {
-    return JSON.stringify({ format: 'decision-desk', version: 6, workspace: validate(project, project.name) });
+    return JSON.stringify({ format: 'decision-desk', version: 7, workspace: validate(project, project.name) });
+  }
+
+  async function fingerprint(text) {
+    if (!globalThis.crypto?.subtle) throw new Error('Open Decision Desk over HTTPS or localhost to compare records.');
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
   }
 
   function restore(raw, name) {
     let data;
     try { data = JSON.parse(raw); }
     catch { throw new Error('This file is not valid JSON. Choose a Decision Desk backup.'); }
-    if (!fields(data, ['format', 'version', 'workspace']) || data.format !== 'decision-desk' || ![1, 2, 3, 4, 5, 6].includes(data.version)) {
-      throw new Error('Unsupported backup. Choose a Decision Desk version 1, 2, 3, 4, 5 or 6 backup.');
+    if (!fields(data, ['format', 'version', 'workspace']) || data.format !== 'decision-desk' || !bounded(data.version, 1, 7)) {
+      throw new Error('Unsupported backup. Choose a Decision Desk version 1, 2, 3, 4, 5, 6 or 7 backup.');
     }
     const project = validate(data.workspace, name);
     const today = follow.currentDate();
@@ -383,6 +502,11 @@ const Workspace = (() => {
       if (Object.hasOwn(inputs, key)) task[key] = inputs[key];
       else if (before && Object.hasOwn(before, key)) task[key] = before[key];
     }
+    for (const key of ['after', 'detail', 'sourceKey']) {
+      const value = Object.hasOwn(inputs, key) ? inputs[key] : before?.[key];
+      if (value) task[key] = value;
+    }
+    if (before?.owner === owner && before.followUp) task.followUp = before.followUp;
     const repeat = Object.hasOwn(inputs, 'repeat') ? inputs.repeat : before?.repeat;
     if (repeat) task.repeat = { ...repeat, ...(before && before.due !== due ? { anchor: Number(due.slice(8)) } : {}) };
     if (!before && inputs.reviewRound !== undefined) task.reviewRound = inputs.reviewRound;
@@ -446,49 +570,119 @@ const Workspace = (() => {
     return view;
   }
 
-  function removeView(project, id) {
-    if (!project.views?.some(view => view.id === id)) throw new Error('That saved view no longer exists.');
-    project.lastId ??= highestId(project);
-    project.views = project.views.filter(view => view.id !== id);
-  }
+  const removeView = (project, id) => remove(project, 'view', id);
 
   function remove(project, kind, id) {
+    const rows = project[bins[kind]] || [];
+    const index = kind === 'decision' ? Number(id) : rows.findIndex(item => item.id === (kind === 'idea' ? id : Number(id)));
+    const item = rows[index];
+    if (!item) throw new Error('That item no longer exists.');
+    if (project.deleted?.length >= binLimit) throw new Error('Deleted items is full. Restore or permanently remove an item first.');
     project.lastId ??= highestId(project);
+    const entry = { kind, at: new Date().toISOString(), item };
+    (project.deleted ??= []).unshift(entry);
+    rows.splice(index, 1);
     if (kind === 'idea') {
-      project.ideas = project.ideas.filter(idea => idea.id !== id);
-      for (const note of project.notes) {
+      entry.links = [];
+      for (const note of withDeleted(project, 'note')) {
         if (note.idea !== id) continue;
+        entry.links.push({ ...note });
         note.idea = null;
         delete note.reviews;
       }
-    } else if (kind === 'note') {
-      project.notes = project.notes.filter(note => note.id !== Number(id));
     } else if (kind === 'decision') {
-      const [decision] = project.decisions.splice(Number(id), 1);
-      for (const task of project.tasks || []) {
-        if (task.decision === decision.uid) {
+      entry.links = [];
+      for (const task of withDeleted(project, 'task')) {
+        if (task.decision === item.uid) {
+          entry.links.push(task.reviewRound === undefined ? { id: task.id } : { id: task.id, round: task.reviewRound });
           task.decision = null;
           delete task.reviewRound;
         }
       }
     } else if (kind === 'task') {
-      project.tasks = project.tasks.filter(task => task.id !== Number(id));
-      keepManual(project, Number(id));
+      entry.links = [];
+      for (const task of withDeleted(project, 'task')) {
+        if (task.after !== item.id) continue;
+        entry.links.push(task.id);
+        delete task.after;
+      }
+      keepManual(project, item.id);
     }
+  }
+
+  function recover(project, index) {
+    const restored = structuredClone(project);
+    const entry = restored.deleted?.[index];
+    if (!entry) throw new Error('That item is no longer in Deleted items.');
+    const { item, kind, links = [] } = entry;
+    const rows = restored[bins[kind]] ??= [];
+    let skipped = 0;
+    if (kind === 'task') {
+      const decision = restored.decisions.find(d => d.uid === item.decision);
+      if (item.decision && (!decision || decision.initiative && decision.initiative !== item.initiative ||
+          item.reviewRound !== undefined && (!decision.plan || item.reviewRound > decision.plan.results.length))) {
+        item.decision = null;
+        delete item.reviewRound;
+        skipped++;
+      }
+      if (item.after && !rows.some(t => t.id === item.after)) {
+        delete item.after;
+        skipped++;
+      }
+      const tasks = new Map(withDeleted(restored, 'task').map(t => [t.id, t]));
+      const ancestors = new Set();
+      for (let t = item; t && !ancestors.has(t.id); t = tasks.get(t.after)) ancestors.add(t.id);
+      for (const id of links) {
+        const dependent = tasks.get(id);
+        if (dependent && !dependent.after && !ancestors.has(id)) dependent.after = item.id;
+        else skipped++;
+      }
+    } else if (kind === 'note' && item.idea && !restored.ideas.some(i => i.id === item.idea)) {
+      item.idea = null;
+      delete item.reviews;
+      skipped++;
+    } else if (kind === 'decision') {
+      const tasks = new Map(withDeleted(restored, 'task').map(t => [t.id, t]));
+      for (const link of links) {
+        const task = tasks.get(link.id);
+        if (!task || task.decision || item.initiative && task.initiative !== item.initiative ||
+            link.round !== undefined && task.repeat) { skipped++; continue; }
+        task.decision = item.uid;
+        if (link.round !== undefined) task.reviewRound = link.round;
+      }
+    } else if (kind === 'idea') {
+      const notes = new Map(withDeleted(restored, 'note').map(note => [note.id, note]));
+      for (const link of links) {
+        const note = notes.get(link.id);
+        if (!note || note.idea || note.reviews || note.parked || note.text !== link.text ||
+            note.person !== link.person || note.source !== link.source) { skipped++; continue; }
+        note.idea = item.id;
+        if (link.reviews) note.reviews = link.reviews;
+      }
+    }
+    if (kind === 'decision') {
+      const older = rows.findIndex(d => d.date < item.date || d.date === item.date && d.uid < item.uid);
+      rows.splice(older < 0 ? rows.length : older, 0, item);
+    } else rows.unshift(item);
+    restored.deleted.splice(index, 1);
+    validate(restored, project.name);
+    replace(project, restored);
+    return skipped;
   }
 
   function replace(project, replacement) {
     const current = project.lastId ?? highestId(project);
     // An explicit reset or restore must be able to recover an exhausted desk.
     const lastId = Math.max(current > maxId - batchLimit ? 0 : current, replacement.lastId ?? highestId(replacement));
-    for (const key of ['tasks', 'views', 'goals', 'initiatives', 'meetings', 'drafts', 'formats', 'preferences', 'lastPlan']) {
+    for (const key of ['tasks', 'views', 'goals', 'initiatives', 'meetings', 'drafts', 'formats', 'preferences', 'lastPlan', 'deleted', 'report']) {
       if (!Object.hasOwn(replacement, key)) delete project[key];
     }
     Object.assign(project, replacement, { lastId });
   }
 
   return { sources, calls, taskStates, audiences, batchLimit, validate, backup, restore, nextId, addNotes, taskList, addTasks, addDecision,
-    assignDecision, putTask, setReviewDate, generateRepeats, keepManual, putView, removeView, remove, replace };
+    assignDecision, putTask, setReviewDate, generateRepeats, keepManual, putView, removeView, remove, replace,
+    checkDependencies, binLimit, recover, fingerprint };
 })();
 
 if (typeof module !== 'undefined') module.exports = Workspace;

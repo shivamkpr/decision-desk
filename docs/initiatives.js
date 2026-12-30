@@ -202,7 +202,8 @@ function portfolioPage() {
       <button class="link" data-action="prep" data-id="${i.id}">Prepare →</button></div>` : ''}
   </article>`;
   return intro('Portfolio', `${count(active.length, 'active initiative')} · ${flags.length} need attention · ${count(live.length, 'active goal')}`,
-    `<button class="secondary" data-action="preferences">Customize desk</button>
+    `<button class="secondary" data-action="delivery">What if?</button>
+    <button class="secondary" data-action="preferences">Customize desk</button>
     <button class="secondary" data-action="goal">+ New goal</button>
     <button class="primary" data-action="initiative">+ New initiative</button>`) +
     `<div class="spread daily portfolio">
@@ -312,7 +313,7 @@ function initiativePage(row) {
 }
 
 function preferencesDialog() {
-  const p = settings();
+  const p = { responseDays: 7, ...settings() };
   const field = (name, title, min, max) => `<label>${title}<input name="${name}" type="number" min="${min}" max="${max}" step="1" required value="${p[name]}"></label>`;
   deskEditor('Customize desk', `<p class="note">${esc(board().name)} only. Existing owners, dates and saved plans won’t change.</p>
     <div class="fields"><label>Default owner<input name="owner" required maxlength="48" value="${esc(p.owner)}"></label>
@@ -325,13 +326,14 @@ function preferencesDialog() {
     </fieldset>
     <fieldset><legend>Follow-through · calendar days</legend>
       ${field('escalate', 'Raise blockers older than', 0, 90)}
+      ${field('responseDays', 'Escalate unanswered requests older than', 1, 90)}
       ${field('stale', 'Flag quiet initiatives and old readings after', 1, 365)}
       ${field('reviewDays', 'Suggest outcome reviews in', 1, 365)}
     </fieldset>
     <button class="primary">Save preferences</button>`, data => saveBatch((project, previous) => {
     requireCurrent(previous.preferences, project.preferences);
     project.preferences = { owner: data.get('owner'), audience: data.get('audience'), autoPlan: data.has('autoPlan') };
-    for (const key of ['focus', 'minutes', 'allowance', 'escalate', 'stale', 'reviewDays']) project.preferences[key] = Number(data.get(key));
+    for (const key of ['focus', 'minutes', 'allowance', 'escalate', 'stale', 'reviewDays', 'responseDays']) project.preferences[key] = Number(data.get(key));
     const changes = Routine.run(project, FollowUp.currentDate());
     if (changes?.added.length) return 'Desk preferences saved. Planned ' + count(changes.added.length, 'task') + ' for today.';
     return 'Desk preferences saved.';

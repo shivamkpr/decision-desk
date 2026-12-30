@@ -1,8 +1,8 @@
 # Decision Desk
 
-[**Open Decision Desk**](https://shivamkpr.github.io/decision-desk/#welcome) · [Inspect a model mistake](https://shivamkpr.github.io/decision-desk/#evaluation) · [Run locally](#run-it-locally) · [Product comparison](#where-decision-desk-fits) · [Reproduce the results](#reproduce-the-results)
+[**Open Decision Desk**](https://shivamkpr.github.io/decision-desk/#welcome) · [Connect Microsoft 365](#connect-microsoft-365) · [Run locally](#run-it-locally) · [Product comparison](#where-decision-desk-fits) · [Reproduce the results](#reproduce-the-results)
 
-**Decision Desk is a local-first workspace for a PM or founder.** Open an initiative before a meeting to see what changed since the last one. Leave with a record of what you decided, who owns the work and how you'll know it helped. Start from a conversation, a goal or customer feedback. No account, API key or uploads.
+**Decision Desk is a local-first workspace for a PM or founder.** Check what changed since a meeting, who owes a reply and how a delay affects the next handoff. Turn decisions into owned tasks, then compare the actual outcome with the goal. The static app works without an account or uploads. An optional local connector adds Outlook, Teams and manual OneDrive sync.
 
 ![Two initiatives with a blocked commitment, a missing next action and a goal with observed pickup times](portfolio.png)
 
@@ -32,7 +32,7 @@ Question: Did weekend pickups improve too?
 
 **Decisions → Record decision** works without an inbox. Record the reason, owner, optional alternative, first task and review target. Ranked decisions still require confirmed feedback. Use **Link initiative** on either kind to bring its existing tasks along. Deleting a decision removes its task links, not the tasks or the initiative.
 
-**Customize desk** controls default owner, focus count, daily minutes, allowance for unknown estimates, default brief audience, review interval, and thresholds for aged blockers, quiet initiatives and stale readings. Quiet means no completion, decision, measured decision result or meeting since the indicated date. These are prompts for review, not an inferred health score.
+**Customize desk** controls default owner, focus count, daily minutes, allowance for unknown estimates, default brief audience, review interval, and thresholds for aged blockers, unanswered requests, quiet initiatives and stale readings. Quiet means no completion, decision, measured decision result or meeting since the indicated date. These are prompts for review, not an inferred health score.
 
 ## Run the day
 
@@ -40,11 +40,15 @@ Question: Did weekend pickups improve too?
 
 ![Today connects a blocked handoff to the next check-in and keeps the outcome review separate](today.png)
 
-**What needs me?** pairs a next step with the reason to take it. In Kiln Club, open **Prepare** to see what changed in the studio check-in. Open the missing log to update the blocker. The outcome review stays due until you record a result or change its date.
+**What needs me?** pairs a next step with the reason to take it. In Kiln Club, the request to Sam for the weekend log is nine days old. **Draft escalation** opens a message you can edit. **Prepare** shows what changed since the studio check-in. The outcome review stays due until you record a result or change its date.
 
 **Ask the desk** works even with no ideas or feedback. It looks for aging blockers, reviews without a result, a decision marked Reconsider without an open follow-up, missing or stale readings, movement away from a target, quiet initiatives, work outside the daily limits and increases in confirmed reach after deferral. A meeting can flag an open commitment from its last session. Choose **What fits before my next meeting?** and select a window from 15 to 90 minutes. Each option fits individually, for the default owner, with today's planned work first. This doesn't read a calendar or schedule anything.
 
 Use **Add task** or **Alt+N** outside an editor. The initial defaults are Me and today. Change the date, owner or status, and optionally link the task to an initiative or exact decision. Open a task by its title, complete it with the circle or reopen it from **Done**. By default, blockers older than three calendar days get a standup reminder. Owners are labels, not accounts.
+
+**Tasks → Waiting on** lists open work with other owners, plus requests you're tracking. Assigning a name doesn't mean you sent a request. Log when you asked and the next check-in. Filter by owner, follow-ups due, missed deadlines or escalations. Edit and copy a follow-up or escalation, then separately log a nudge, escalation or reply. The desk never sends the message or saves the draft text.
+
+A check-in becomes an escalation when it's due, the request is **more than seven calendar days** old by default, and you haven't logged a reply or escalation. Change the threshold in **Customize desk**. Logging a reply stops prompts without closing the task. A new request replaces the previous one. A change of owner clears tracking. Paused repeats and archived initiatives don't prompt for replies.
 
 **Repeat** sets a daily, weekday, weekly, biweekly, monthly, quarterly, yearly or custom schedule. The first deadline anchors it. January 31 becomes February 28 or 29, then March 31. Changing the deadline resets the anchor. After completion the next date is strictly after both completion and the deadline. Return after several missed cycles and only the latest eligible task appears. An unfinished or blocked occurrence never spawns a backlog.
 
@@ -53,6 +57,8 @@ Use **Add task** or **Alt+N** outside an editor. The initial defaults are Me and
 **Paste tasks** accepts up to 500 open tasks. Paste one title per line, a Markdown checklist, or spreadsheet columns in this order: `title`, `owner`, `YYYY-MM-DD` (tab-separated). Keep each cell on one line with no embedded tabs. Blank owner and date cells use the defaults in the preview. Checked items are skipped. Repeats of an open task or earlier row with the same title, owner and date are excluded unless you opt in. Choose an initiative for the batch and fix any flagged line before saving.
 
 **Plan my day** shows the selected owner's open work regardless of other filters. It keeps existing picks and suggests work up to the focus limit (default three). Set a daily time budget to skip suggestions that don't fit. Unknown estimates reserve 30 minutes by default. A zero budget removes the time limit. Deliberate picks can exceed either limit. Check a due review to add a linked task. Saving moves work dates, never deadlines. Unchecking a task planned for today clears its work date.
+
+**Must finish first** on a task records one prerequisite. A task waiting on an open prerequisite isn't suggested for today. You can still set work dates manually. Loops are rejected. Deleting a prerequisite releases the tasks that waited for it.
 
 **Customize desk → Plan my day automatically** is off by default. When enabled, the desk plans once per local day on save, open or return, after catching up repeats. It uses the default owner, not the active filter. Overdue work and priority come first. A linked meeting or review through tomorrow can bring a task forward. Open work with an existing work date is never moved. Blocked work, paused schedules and already-reviewed rounds aren't selected. The routine never creates a review task, logs a result or changes a deadline.
 
@@ -66,17 +72,29 @@ Use **Adjust** or the capacity warning's **Adjust plan** to start from saved wor
 
 **Weekly review → Week brief** covers today and the previous six days. It lists completed work, decisions and measured outcomes separately, then flags open blockers, overdue tasks and reviews due.
 
+**Weekly review → Leadership update** answers a different question: what changed since the last update I shared? Choose one initiative or the whole desk. The first update covers seven calendar days. It separates measured outcomes from targets, lists completed work, decisions and requests for help, and includes current risks and the next seven days of commitments. It omits raw notes, quotes, private task notes, manager fields, rationale and blocker descriptions. Review the included titles, owners and dates before sharing.
+
+Copy or download Markdown without changing the comparison. After sharing a whole-desk update, choose **Mark update as shared**. That saves a comparison point for owner, deadline, status, decision, result and goal-reading changes, including changes later the same day. Bringing in older completions doesn't turn them into new wins. This isn't a full edit log; removed work isn't counted as completed.
+
+### Model a delay or handoff
+
+Open **Portfolio → What if?** or open an unfinished task. Try delaying a task by two weekdays, assigning it to someone else or changing its prerequisite. Adjust daily capacity, or assume a blocker clears. Compare projected finish dates and late work against the current plan. Download the comparison without changing the desk.
+
+Each owner works in parallel, sharing one weekday budget across their tasks. The model uses the desk's daily minutes (360 for an unlimited desk) and the configured allowance for missing estimates. A task starts no earlier than today or its saved work date. The earliest available work comes first, then deadline, priority and ID. A handoff starts the weekday after its prerequisite finishes. Held work and its dependents have no projected finish. Holidays, time off and calendar bookings aren't modeled.
+
+**Review work dates → Apply selected** saves only checked changes to work dates, owners and prerequisites. Saved dates are protected unless you explicitly allow changes. Deadlines, blockers and desk capacity never change here. A partial plan can finish differently from the projection. Use **Undo change** to reverse the batch.
+
 ### Get reminders
 
-Open [**Today**](https://shivamkpr.github.io/decision-desk/#today) **→ Reminders** and choose a local time. Each desk covers all owners, regardless of the current task filter. A reminder groups due and overdue tasks, outcome reviews, unmet or unmeasured goals, upcoming check-ins on their scheduled date and blockers past your threshold. An overdue blocker past the threshold appears once as a standup flag. Owners don't receive messages.
+Open [**Today**](https://shivamkpr.github.io/decision-desk/#today) **→ Reminders** and choose a local time. Each desk covers all owners, regardless of the current task filter. A reminder groups due and overdue tasks, outcome reviews, unmet or unmeasured goals, meeting and request check-ins and blockers past your threshold. An overdue blocker past the threshold appears once as a standup flag. Owners don't receive messages.
 
-**With the desk open:** choose **Turn on browser alerts** and allow notifications. Alerts are off by default. A supported browser checks about once a minute and on return. It shows counts only and records one successful alert per desk per day. Failed displays can retry. A sleeping tab can delay an alert. Change the time or turn it off in the same dialog. These settings are local to this browser, aren't in backups and reset when you replace a saved desk.
+**With the desk open:** choose **Turn on browser alerts** and allow notifications. Alerts are off by default. A supported browser checks about once a minute and on return. It shows counts only and records one successful alert per desk per day. Failed displays can retry. A sleeping tab can delay an alert. Change the time or turn it off in the same dialog. These settings are local to this browser, aren't in backups and reset on a desk reset or local file restore. Using a OneDrive snapshot preserves the current device’s alert settings.
 
 **Background checks:** install the app from a supported browser over HTTPS, allow alerts, then select **Also check in the background**. The [browser controls periodic sync](https://developer.chrome.com/docs/capabilities/periodic-background-sync). It can delay, skip or refuse checks. A local worker reads dates, counts and alert settings, not task titles or meeting notes. It doesn't generate tasks or make a plan while you're away. Save alerts again to retry registration, or uncheck the option for open-tab alerts only. Background checks aren't available when opening local files directly.
 
 The desk checks for alerts already shown by the worker before sending one itself. If it can't read that history, you can still save your work. Reopen **Reminders** and save the settings again to refresh the schedule. **Turn off** affects only the selected desk. In a temporary storage session you can try to turn off previously saved alerts, but you can't enable or send new ones. If the browser couldn't save the change, free up storage and retry: alerts may resume.
 
-**Fixed-time calendar alarm:** choose a schedule, download the .ics file and import it. A daily or weekday check-in repeats even with an empty desk and never includes work details. The snapshot option covers known deadlines, including the next occurrence of completed repeating tasks, and can optionally include titles. Each event lasts five minutes, is marked free and has a display alarm at the start. If today's time has passed, the first event moves forward without changing any deadlines. Check your calendar's imported alerts: some apps ignore alarms. These files aren't subscriptions. Remove old events before replacing them. No account is connected.
+**Fixed-time calendar alarm:** choose a schedule, download the .ics file and import it. A daily or weekday check-in repeats even with an empty desk and never includes work details. The snapshot option covers known deadlines, including the next occurrence of completed repeating tasks, and can optionally include titles. Each event lasts five minutes, is marked free and has a display alarm at the start. If today's time has passed, the first event moves forward without changing any deadlines. Check your calendar's imported alerts: some apps ignore alarms. These files aren't subscriptions. Remove old events before replacing them. Making a calendar file requires no account.
 
 ## Try a decision, then challenge it
 
@@ -102,6 +120,39 @@ Choose **Explore the demo · Feedback to roadmap**. Kiln Club is an invented pot
 2. Open [docs/index.html](docs/index.html) from the extracted folder in a modern browser. There is no build or package installation. If your browser restricts local files, serve the `docs` folder over localhost instead. With Python 3, run `python -m http.server 8000 --bind 127.0.0.1 --directory docs` from the repository root and open [localhost:8000](http://127.0.0.1:8000/).
 3. Pick **Explore the portfolio**, the feedback demo or **Start my desk**. Use the workspace menu to switch later. The two desks have separate records, formats, preferences and suggestion cutoffs. Opening the demo again does not reset your work. The sample portfolio is seeded on a fresh desk only. To see it on an older installation, back up Kiln Club before choosing **Reset sample**.
 
+## Connect Microsoft 365
+
+The public site and the standalone files do not sign in or call Microsoft Graph. To use the optional connector, run it on each device with **Node.js 22 or newer**. It serves the desk and its local API on the same address. You don't need a client secret.
+
+1. Use an approved [Microsoft Entra public client registration](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app). Under **Authentication → Mobile and desktop applications**, register the redirect URI `http://localhost:43127/m365/callback`. Choose work or school accounts. For a single-tenant app, specify its directory ID.
+2. Configure and obtain consent for the **delegated** Microsoft Graph permissions you need. Your organization may require administrator approval.
+3. From the repository root, run the commands below. Open [http://localhost:43127/](http://localhost:43127/), then **My desk → Connect Microsoft 365**. Enter the application ID, optionally the directory ID, and select features. Alternatively, set `DD_CLIENT_ID` and `DD_TENANT_ID` in the terminal before starting. The default tenant is `organizations`.
+
+```powershell
+cd connector
+npm ci
+npm start
+```
+
+| Feature | Delegated permission | What you can do |
+| --- | --- | --- |
+| Outlook inbox | `Mail.ReadBasic` | Preview up to 20 recent subjects, senders and dates. No mail bodies. |
+| Upcoming meetings | `Calendars.ReadBasic` | Review up to 20 events in the next 14 days. Suggested preparation deadlines use your browser's local date. |
+| Teams chats | `Chat.Read` | Choose from up to 15 recent chats, then preview up to 20 messages from that chat. |
+| OneDrive | `Files.ReadWrite.AppFolder` | Compare, publish and retrieve whole-desk backups in the [app folder](https://learn.microsoft.com/en-us/graph/onedrive-sharepoint-appfolder). |
+
+Sign-in alone imports and publishes nothing. All connected tasks start unchecked. Edit titles, select an initiative and verify deadlines. Only selected task fields and a source fingerprint are saved. Email and meeting subjects can become titles. Senders, attendee lists and chat excerpts aren't added as private notes. Nothing sends a message, invitation or assignment.
+
+**Different addresses have separate browser storage.** To bring work from the public site, download a My desk backup there and restore it at localhost. Back up any existing localhost desk first. Credentials stay in the local connector's memory, not in workspace backups. The local session lasts up to one hour. **Disconnect** ends that session, not your Microsoft browser sign-in, and leaves imported work and OneDrive files intact. Stop the connector with **Ctrl+C**.
+
+### Sync two devices
+
+On the first device, choose **Compare OneDrive → Publish this device** and confirm the account. This uploads a full My desk JSON backup, including private notes, quotes, preferences, schedules and Deleted items. It excludes Kiln Club, notification permissions, credentials and local sync metadata. Each publish creates a new numbered file, up to 32 MB. Older files remain until you remove them in OneDrive.
+
+On the second device, use the same app registration and account. Compare, inspect differences, then **Use this snapshot**. If the device already has work, download the current desk before replacing it. The desk checks for changes before applying. **Undo change** reverses a local replacement, not a publish.
+
+Sync is manual. If both copies changed, download both and choose which one to keep working from. Concurrent publishes retain both files. Review the history selector for versions with the same number or to retrieve an older copy if the newest is unreadable. The connector does not merge records. If a publish is interrupted, compare again before retrying. Move old snapshots out of the app folder if the listing exceeds 25 pages.
+
 ## Bring your own feedback
 
 Start with a blank **My desk** or choose **Inbox → Import notes**. Paste three spreadsheet columns or load a UTF-8 CSV. You don't need existing ideas or labels. Try these invented comments:
@@ -123,7 +174,7 @@ Use anonymous member IDs (up to 24 characters), a source (Interview, Survey, Sup
 
 **Review groups** uses the first 500 matching pending notes, or just your picks with **Group selected**. Manual routes, exact repeats of confirmed wording and strong repeated requests from distinct members can start selected. A similarity guess alone never does. Inspect the original quotes, exclude individual notes, change a destination or edit a draft's title, estimates and measure. If wording differs, **Draft from matches only** can separate a matching majority from exceptions. If a request won't fit in 72 characters, write a title before creating the idea. All unconfirmed notes stay pending.
 
-**Undo change** reverses the last change with an undo receipt, including grouped review, roadmap, task paste, day plan, follow-up batch, portfolio edit, capture or deletion. Automatic daily planning and repeat catch-up alone don't cancel the receipt. Editing the desk, switching desks, dismissing the receipt or reloading does. Undo won't overwrite another tab's edits. This is one-step recovery, not persistent trash or a replacement for backups.
+**Undo change** reverses a single batch, including a grouped review, roadmap, Microsoft 365 import, delivery plan or local OneDrive replacement. Automatic planning and repeat catch-up alone don't cancel it. Editing the desk, switching desks, dismissing the receipt or reloading does. Undo won't overwrite another tab's edits. For recovery after a reload, use [Deleted items or a backup](#storage-and-backups).
 
 **Review and correct.** Confirm, reroute or set aside a suggestion. For several notes, select them and review each destination before confirming the batch. Revisit **Linked** or **Set aside** to change a label or return it to Pending. Editing the member, source or wording clears that note's review history and returns it to Pending. Deleting an idea also returns its notes to Pending. Neither action rewrites a past decision.
 
@@ -167,9 +218,17 @@ Precision is correct suggestions divided by all suggestions. Coverage is suggest
 
 ## Storage and backups
 
-Use **Download backup** in the workspace menu before changing devices, browsers or site addresses. Version 6 JSON includes this desk's initiatives, goals, readings, meetings, drafts, formats, preferences, tasks, repeat schedules, last automatic plan, links, saved views, ideas, feedback, decisions and review history. It excludes the other desk, browser alerts, ranking mode and active cutoff. **Restore backup** validates versions 1–6 and previews counts before replacing the matching workspace. This is a replacement, not a merge. Collections missing from older backups are cleared. Restored schedules and automatic planning use the backup's settings. Browser alerts must be enabled again. Back up the current desk first.
+**Recover one item.** Open the workspace menu → **Deleted items**. A saved desk keeps up to **50** deleted tasks, notes, ideas, decisions, saved views, meeting formats and discarded drafts across reloads. At the limit, deletion stops until you restore an item or confirm **Delete forever**. Nothing is silently evicted. Clearing the desk or replacing it from a backup also replaces its deletion history.
 
-The app has no analytics, remote dependencies or feedback upload. It uses browser local storage. If storage is unavailable at startup, a banner flags a temporary session with any readable data. Download a backup before leaving: changes in that tab disappear on reload. If storage fills up later, the app reports the failed save rather than silently switching modes. Site data can be cleared, and neither browser data nor downloaded files are encrypted by the app. Use only nonsensitive material. Decision snapshots retain original quotes. Meeting baselines retain decision titles and open task titles, owners, dates and blockers even when the original records are removed.
+Restore related items in either order. The desk reconnects matching notes and review history, task links and prerequisites where possible. New assignments, changed notes and existing prerequisites take precedence. Links that would create a loop are skipped. Restoring a repeating task also restores its schedule. **Delete forever** removes the recovery entry, not historical copies in decisions, meeting records, downloaded files or OneDrive.
+
+**Move or restore a whole desk.** Use **Download backup** before changing browsers, addresses or devices. Version 7 JSON includes that desk's initiatives, goals, readings, meetings, drafts, formats, preferences, tasks, schedules, last automatic plan, prerequisites, request history, saved views, ideas, feedback, decisions, review history, import fingerprints, leadership comparison point and Deleted items. It excludes the other desk, browser alerts, ranking mode, current cutoff, Microsoft credentials and device-specific sync information.
+
+**Restore backup** validates versions 1–7 (up to 32 MB) and previews counts before replacing the matching desk. This is not a merge and can't be undone. Download the current desk first. Older backups clear collections they don't contain. Schedules catch up using the restored settings. Restoring a file turns off that desk's saved alerts. Restoring My desk from a file also clears its sync comparison point. [OneDrive replacement](#sync-two-devices) has its own confirmation and keeps local alerts.
+
+**Storage and privacy.** Both editions save in browser local storage. The static app has no analytics, remote dependencies or uploads. Only the [optional connector](#connect-microsoft-365) accesses Microsoft 365. Publishing to OneDrive includes private notes, source quotes and deleted items. The app doesn't encrypt browser data or JSON files. Use nonsensitive material. Decisions retain original quotes. Meeting records can retain titles, owners, dates and blockers even after you delete the source.
+
+If storage is unavailable at startup, a banner flags a temporary session. Download a backup before leaving: changes in that tab disappear on reload. If storage fills up later, the desk reports the failed save rather than silently switching modes. Clearing site data removes local recovery history too.
 
 Readings must be dated today or earlier to restore a backup. If your device date changes and a saved reading now appears to be in the future, the desk ignores it for progress and alerts. Check the clock or use **Correct reading date** on the goal.
 
@@ -184,18 +243,20 @@ The more useful comparison is a recurring review. If a deadline moved, a blocker
 | Job and reference product | What was missing in v2 | What works here now | When the other tool is a better fit |
 | --- | --- | --- | --- |
 | [Linear Customer Requests](https://linear.app/docs/customer-requests) connects requests with issues and projects. | Evidence stopped at the idea. | Follow a task to the exact decision, rationale and quotes. Track delivery separately from results. | Support integrations, subscriber notifications or shared issues. |
-| [Jira Product Discovery](https://www.atlassian.com/software/jira/product-discovery/features) provides custom formulas, views and delivery links. | A ranked list could not answer what fits in a sprint. | Compare combinations under a workday limit, then commit a reviewed roadmap with linked tasks. | Configurable roadmaps, dependencies or live progress from Jira tickets. |
+| [Jira Product Discovery](https://www.atlassian.com/software/jira/product-discovery/features) provides custom formulas, views and delivery links. | A ranked list could not answer what fits in a sprint. | Commit a roadmap under a workday limit. Model a delay, prerequisite or owner change before moving dates. | Configurable roadmaps, multi-team dependencies or live progress from Jira tickets. |
 | [Productboard](https://support.productboard.com/hc/en-us/articles/26907498937235-Quick-start-guide-Feedback) filters feedback and links it to the product hierarchy. | Finding and routing an interview cohort required scrolling the whole inbox. | Search, source filters, cross-page selection and grouped review with quote-level exceptions. | Shared intake, team routing or a feature hierarchy. |
-| [Todoist](https://www.todoist.com/help/todoist/get-started/todoist-glossary-cA60laWMH) offers Quick Add, Today and distinct planning dates and deadlines. | No standalone tasks, due dates for delivery or blocked-work view. | Recurring tasks, list capture, separate work dates and deadlines, saved filters, local alerts and calendar alarms. | Multi-device sync, push notifications or shared assignments. |
+| [Todoist](https://www.todoist.com/help/todoist/get-started/todoist-glossary-cA60laWMH) offers Quick Add, Today and distinct planning dates and deadlines. | No standalone tasks, due dates for delivery or blocked-work view. | Recurring tasks, work dates separate from deadlines, delegated requests, local alerts and manual OneDrive sync. | Continuous sync, push notifications or shared assignments. |
 | [Sunsama weekly planning](https://help.sunsama.com/docs/usage-guides/weekly-objectives/weekly-planning/) connects objectives, tasks and review. | No daily commitment or weekly reflection surface. | Shared goals, optional daily plans within configurable limits and a rolling review that separates completion from measured outcomes. | Calendar timeboxing, time tracking or recurring weekly objectives. |
 
 The daily interface also borrows the distinction between [Linear's workspace search](https://linear.app/docs/search) and in-view filtering. **Ctrl/Cmd+K** searches the active desk; Today filters only tasks. [Named views](https://linear.app/docs/custom-views) and [Todoist-style saved filters](https://www.todoist.com/help/todoist/features/introduction-to-filters-V98wIH) make recurring task slices reusable. Search results are bounded to eight per type and show the total match count; narrow the query to find more. A desktop navigation rail separates daily work, product decisions and model diagnostics. On smaller screens it becomes a compact navigation grid. Notifications stay until dismissed.
 
-**Remaining weaknesses:** this is still a single-browser tool, not a full replacement for a connected work system. There is no account-based collaboration, cross-device synchronization, live email/calendar intake, guaranteed background delivery, dependency scheduling or durable deletion history. Owner names do not assign work to accounts. Unlike [Linear's deleted-issue recovery](https://linear.app/docs/delete-archive-issues), deletion undo here does not survive a reload. Contextual advice follows explicit links and rules, not semantic understanding or forecasts.
+**Remaining weaknesses:** this is one person's workspace. Owners are labels, not shared assignments. The connector previews mail, calendar and Teams items on demand. It doesn't monitor replies, send messages or book meetings. OneDrive transfers whole snapshots, not live edits or automatic merges. Browser background alerts aren't guaranteed. Delivery scenarios use one prerequisite per task and a common weekday capacity, not individual calendars or a full resource schedule. Advice follows recorded links and rules, not semantic interpretation.
+
+**How to judge it against your current setup:** use one initiative for a week. Compare meeting prep time, missed commitments and corrections to the weekly update against a similar week with the tools you use now. Record every time you still need to reopen them and why. The historical input counts below are not a measure of time saved in that trial.
 
 **Quality targets:** use [WCAG 2.2](https://www.w3.org/TR/WCAG22/) keyboard access, visible/unobscured focus, text contrast (4.5:1 for normal text) and target size (24 CSS pixels, subject to its exceptions) as acceptance criteria. [Core Web Vitals](https://web.dev/articles/vitals) targets are LCP at most 2.5 seconds, INP at most 200 milliseconds and CLS at most 0.1 at the 75th percentile. Local browser observations cannot establish field compliance, accessibility conformance, or a tenfold productivity advantage over competitors.
 
-These are workflow comparisons, not head-to-head speed tests. Public documentation and pricing checked **26 December 2026**. Examples of adoption are vendor case studies, not market share: [Linear / OpenAI](https://linear.app/customers) ([free and paid seats](https://linear.app/pricing)), [Jira Product Discovery / Booksy](https://www.atlassian.com/software/jira/product-discovery) ([free for three creators, then creator pricing](https://www.atlassian.com/software/jira/product-discovery/pricing)), [Productboard / Salesforce](https://www.productboard.com/customers/) ([maker pricing](https://www.productboard.com/pricing/)), [Todoist / Nasdaq](https://www.todoist.com/) ([free and paid plans](https://www.todoist.com/pricing)). Decision Desk runs as static files. Optional background checks run locally. There is no hosted team account or workspace sync.
+These are workflow comparisons, not head-to-head speed tests. Public documentation and pricing checked **26 December 2026**. Examples of adoption are vendor case studies, not market share: [Linear / OpenAI](https://linear.app/customers) ([free and paid seats](https://linear.app/pricing)), [Jira Product Discovery / Booksy](https://www.atlassian.com/software/jira/product-discovery) ([free for three creators, then creator pricing](https://www.atlassian.com/software/jira/product-discovery/pricing)), [Productboard / Salesforce](https://www.productboard.com/customers/) ([maker pricing](https://www.productboard.com/pricing/)), [Todoist / Nasdaq](https://www.todoist.com/) ([free and paid plans](https://www.todoist.com/pricing)). The static desk needs no hosted account. The optional connector requires your own Microsoft 365 access and an approved application registration.
 
 ### How much input did the workflows need?
 
@@ -304,7 +365,7 @@ Open the **Kiln Club → Inbox → Pending** page in a fresh browser profile on 
 
 ## Reproduce the results
 
-With Node.js 22 or newer, from the repository root:
+With Node.js 22 or newer, from the repository root. The connector tests use simulated sign-in and Graph responses, not a live tenant. They need no Microsoft registration and don't publish real data.
 
 ```sh
 node --test

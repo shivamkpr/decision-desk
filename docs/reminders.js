@@ -23,17 +23,22 @@ const Reminders = (() => {
         }
         continue;
       }
+      const events = new Map();
+      const event = (day, kind) => events.set(day < start ? start : day, kind);
+      event(task.due, 'tasks');
+      if (task.followUp && !task.followUp.replied && !task.repeat?.paused && !archived.has(task.initiative)) {
+        event(task.followUp.next, 'requests');
+      }
       if (task.blockedSince) {
         const flag = new Date(task.blockedSince + 'T00:00:00Z');
         flag.setUTCDate(flag.getUTCDate() + follow.preferences(project).escalate + 1);
         const due = task.due < start ? start : task.due;
-        if (flag <= Date.parse(due)) {
-          const standup = flag.toISOString().slice(0, 10);
-          add(standup, 'standups', task.title);
-          if (standup === due || due === start || firstAlertOnly) continue;
-        }
+        if (flag <= Date.parse(due)) event(flag.toISOString().slice(0, 10), 'standups');
       }
-      add(task.due, 'tasks', task.title);
+      for (const day of [...events.keys()].sort()) {
+        add(day, events.get(day), task.title);
+        if (firstAlertOnly) break;
+      }
     }
     for (const item of project.decisions) {
       if (item.plan?.due) add(item.plan.due, 'reviews', item.title);
@@ -49,7 +54,7 @@ const Reminders = (() => {
 
   function summary(day) {
     return [[day.tasks, 'task'], [day.reviews, 'review'], [day.standups, 'standup flag'],
-      [day.meetings || [], 'meeting'], [day.goals || [], 'goal']]
+      [day.meetings || [], 'meeting'], [day.goals || [], 'goal'], [day.requests || [], 'follow-up']]
       .filter(([items]) => items.length)
       .map(([items, label]) => items.length + ' ' + label + (items.length === 1 ? '' : 's')).join(' · ');
   }
@@ -68,7 +73,7 @@ const Reminders = (() => {
   function counts(project, today = follow.currentDate()) {
     return schedule(project, today, today, true).map(day => ({
       date: day.date, count: day.tasks.length + day.standups.length + day.reviews.length +
-        (day.meetings?.length || 0) + (day.goals?.length || 0)
+        (day.meetings?.length || 0) + (day.goals?.length || 0) + (day.requests?.length || 0)
     }));
   }
 
@@ -122,6 +127,7 @@ const Reminders = (() => {
         for (const task of day.tasks) details.push('Task: ' + task);
         for (const review of day.reviews) details.push('Review: ' + review);
         for (const task of day.standups) details.push('Raise at standup: ' + task);
+        for (const task of day.requests || []) details.push('Follow up: ' + task);
         for (const meeting of day.meetings || []) details.push('Prepare: ' + meeting);
         for (const goal of day.goals || []) details.push('Check goal: ' + goal);
       }

@@ -18,7 +18,7 @@ const DeskSearch = (() => {
       (project.tasks || []).map(task => ({ kind: 'Task', id: task.id, title: task.title,
         detail: task.owner + ' · ' + task.status + ' · Due ' + task.due +
           (task.repeat ? ' · Repeat ' + repeats.label(task.repeat) + (task.repeat.paused ? ' · Paused' : '') : ''),
-        extra: [task.blocker, initiatives.get(task.initiative)].join(' ') })),
+        extra: [task.blocker, task.detail, task.followUp?.manager, initiatives.get(task.initiative)].join(' ') })),
       project.ideas.map(idea => ({ kind: 'Idea', id: idea.id, title: idea.title,
         detail: idea.days + ' days · Impact ' + idea.impact + '/3', extra: idea.measure })),
       project.decisions.map(item => ({ kind: 'Decision', id: item.uid, date: item.date, title: item.title,
@@ -59,6 +59,7 @@ function searchDialog() {
     { id: 'plan-day', title: 'Plan my day', detail: 'Choose work without moving deadlines', action: 'plan-day' },
     { id: 'ask', title: 'Ask the desk', detail: 'What needs me? Find work that fits a time limit', action: 'ask' },
     { id: 'repeats', title: 'Repeating tasks', detail: 'Edit, pause or resume recurring work', action: 'repeats' },
+    { id: 'waiting', title: 'Waiting on', detail: 'Delegated tasks, replies, follow-ups and escalation drafts', action: 'waiting' },
     { id: 'paste-tasks', title: 'Paste tasks', detail: 'Preview a checklist or spreadsheet before saving', action: 'paste-tasks' },
     { id: 'follow-ups', title: 'Prepare follow-ups', detail: 'Create linked tasks for reviews that are due', action: 'follow-ups' },
     { id: 'prep', title: 'Prepare meeting', detail: 'Check changes and open questions', action: 'prep' },
@@ -75,11 +76,17 @@ function searchDialog() {
     { id: 'idea', title: 'New idea', detail: 'Define an opportunity and outcome', action: 'idea' },
     { id: 'today', title: 'Open Today', detail: 'Tasks, blockers and decision reviews', page: 'today' },
     { id: 'weekly', title: 'Weekly review', detail: 'Delivery and outcomes over the last seven days', page: 'weekly' },
+    { id: 'leadership', title: 'Leadership update', detail: 'Weekly report or changes since your last update', action: 'leadership' },
     { id: 'inbox', title: 'Open inbox', detail: 'Review feedback and discover themes', page: 'inbox' },
     { id: 'backlog', title: 'Open backlog', detail: 'Rank ideas by evidence', page: 'backlog' },
     { id: 'decisions', title: 'Open decisions', detail: 'Rationale, alternatives and results', page: 'decisions' },
     { id: 'capacity', title: 'Plan capacity', detail: 'Compare work that fits the time available', action: 'capacity' },
+    { id: 'delivery', title: 'What if?', detail: 'Delivery scenarios, delays, dependencies, capacity and reassignment', action: 'delivery' },
     { id: 'backup', title: 'Download backup', detail: 'Export this desk as JSON', action: 'backup' },
+    { id: 'deleted', title: 'Deleted items', detail: 'Recover a deleted task, note, idea, decision, view, format or draft', action: 'deleted' },
+    ...(app.active === 'own' ? [
+      { id: 'connect', title: 'Connect Microsoft 365', detail: 'Outlook, Teams and OneDrive sync', action: 'connect' }
+    ] : []),
     { id: 'reminders', title: 'Reminders', detail: 'Local alerts, background checks and calendar check-ins', action: 'reminders' },
     { id: 'day-brief', title: 'Day brief', detail: 'Preview a handoff without sending it', action: 'day-brief' },
     { id: 'evaluation', title: 'Model lab', detail: 'Inspect suggestions and mistakes', page: 'evaluation' }

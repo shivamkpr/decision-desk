@@ -107,7 +107,7 @@ function formatDialog(id) {
     const current = Portfolio.byId(project.formats, id);
     requireCurrent(format, current);
     if (submitter?.value === 'remove') {
-      project.formats = project.formats.filter(f => f.id !== id);
+      moveToBin(project, 'format', id);
       return 'Deleted format. Existing sessions keep their agendas.';
     }
     uniqueName([...(project.formats || []), ...Portfolio.formats.map(f => ({ ...f, id: 0 }))], id, data.get('name'));
@@ -249,7 +249,7 @@ function discardCapture(id) {
   const draft = Portfolio.byId(board().drafts, id);
   saveBatch(project => {
     requireCurrent(draft, Portfolio.byId(project.drafts, id));
-    project.drafts = project.drafts.filter(d => d.id !== id);
+    moveToBin(project, 'draft', id);
     return 'Discarded draft. No meeting or tasks changed.';
   }, 'meetings');
 }
